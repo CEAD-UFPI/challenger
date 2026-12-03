@@ -27,4 +27,9 @@ export const dateString = z
 
 export const onlyDigits = (v: string) => v.replace(/\D/g, "");
 
-export const password = z.string().min(6, "A senha deve ter ao menos 6 caracteres");
+export const password = z
+  .string()
+  .min(8, "A senha deve ter ao menos 8 caracteres")
+  .max(72, "A senha deve ter no máximo 72 caracteres")
+  .regex(/[A-Za-z]/, "A senha deve conter ao menos uma letra")
+  .regex(/\d/, "A senha deve conter ao menos um número");

@@ -1,24 +1,20 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import api from "../services/api";
+import type { AuthUser, Role } from "../types";
 
-interface User {
-  id: number;
-  name: string;
-  username: string;
-  email: string;
-  roles: string[];
-  courseId?: number | null;
-  isSolicitant?: boolean;
-}
+type User = AuthUser;
 
 interface AuthState {
   user: User | null;
   token: string | null;
-  activeRole: string;
+  /** Perfil ativo: só as funções dele ficam disponíveis (o backend confere) */
+  activeRole: Role;
   isAuthenticated: boolean;
   login: (email: string, password: string) => Promise<void>;
-  switchRole: (role: string) => void;
+  switchRole: (role: Role) => void;
+  /** Troca de senha encerra as outras sessões e devolve um token novo para esta */
+  setToken: (token: string) => void;
   logout: () => void;
 }
 
@@ -28,7 +24,7 @@ export const useAuthStore = create<AuthState>()(
     (set) => ({
       user: null,
       token: null,
-      activeRole: "",
+      activeRole: "AGENTE",
       isAuthenticated: false,
 
       login: async (email, password) => {
@@ -38,20 +34,23 @@ export const useAuthStore = create<AuthState>()(
           user,
           token,
           isAuthenticated: true,
-          activeRole: user.roles[0] ?? "",
+          // Todo usuário entra como Agente e troca de perfil quando precisar
+          activeRole: "AGENTE",
         });
       },
 
-      switchRole: (role: string) => set({ activeRole: role }),
+      switchRole: (role: Role) => set({ activeRole: role }),
 
-      logout: () => set({ user: null, token: null, isAuthenticated: false, activeRole: "" }),
+      setToken: (token: string) => set({ token }),
+
+      logout: () => set({ user: null, token: null, isAuthenticated: false, activeRole: "AGENTE" }),
     }),
     {
       name: "sdp_auth",
-      // Sessões antigas (só com token, sem usuário) são descartadas
+      // Sessões de versões anteriores (sem a lista de perfis do novo modelo) são descartadas
       merge: (persisted, current) => {
         const p = persisted as Partial<AuthState> | undefined;
-        return p?.token && p?.user ? { ...current, ...p } : current;
+        return p?.token && p?.user && "coordCourseId" in p.user ? { ...current, ...p } : current;
       },
     },
   ),

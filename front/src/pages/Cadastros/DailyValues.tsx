@@ -1,127 +1,160 @@
-import { useState, useEffect } from "react";
+import { Banknote, Plus, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
+import {
+  Button,
+  Card,
+  CardBody,
+  CardHeader,
+  EmptyState,
+  Field,
+  Input,
+  LoadingBlock,
+  PageHeader,
+  TBody,
+  TD,
+  TH,
+  THead,
+  TR,
+  Table,
+  confirmDialog,
+  toast,
+} from "../../components/ui";
+import { apiError, formatCurrency } from "../../lib/utils";
 import api from "../../services/api";
-import { Banknote, Trash2, Plus } from "lucide-react";
+import type { DailyRateType } from "../../types";
+
+interface DailyForm {
+  nome: string;
+  valor: string;
+}
 
 export default function DailyValues() {
-  const [items, setItems] = useState<any[]>([]);
-  const { register, handleSubmit, reset } = useForm();
+  const [items, setItems] = useState<DailyRateType[]>([]);
+  const [listLoading, setListLoading] = useState(true);
+  const { register, handleSubmit, reset } = useForm<DailyForm>();
   const [loading, setLoading] = useState(false);
 
-  const load = async () => {
+  const load = useCallback(async () => {
     try {
-      setItems((await api.get("/tipos-diaria")).data);
+      setItems((await api.get<DailyRateType[]>("/tipos-diaria")).data);
     } catch {
-      alert("Erro ao carregar os tipos de diária.");
+      toast.error("Erro ao carregar os tipos de diária.");
+    } finally {
+      setListLoading(false);
     }
-  };
-  useEffect(() => {
-    load();
   }, []);
 
-  const onSubmit = async (data: any) => {
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const onSubmit = async (data: DailyForm) => {
     setLoading(true);
     try {
-      await api.post("/tipos-diaria", {
-        ...data,
-        valor: parseFloat(data.valor),
-      });
+      await api.post("/tipos-diaria", { ...data, valor: parseFloat(data.valor) });
       reset();
+      toast.success("Tipo de diária cadastrado.");
       load();
-    } catch (e: any) {
-      alert(e.response?.data?.error || "Erro ao salvar.");
+    } catch (e) {
+      toast.error("Erro ao salvar.", apiError(e, "Verifique os dados informados."));
     } finally {
       setLoading(false);
     }
   };
 
-  const handleDelete = async (id: number) => {
-    if (!confirm("Excluir?")) return;
+  const handleDelete = async (item: DailyRateType) => {
+    const ok = await confirmDialog({
+      title: "Excluir tipo de diária?",
+      description: `"${item.nome}" será removido da tabela. Solicitações existentes mantêm o valor registrado.`,
+      confirmLabel: "Excluir",
+      tone: "danger",
+    });
+    if (!ok) return;
     try {
-      await api.delete(`/tipos-diaria/${id}`);
+      await api.delete(`/tipos-diaria/${item.id}`);
+      toast.success("Tipo de diária excluído.");
       load();
-    } catch (e: any) {
-      alert(e.response?.data?.error || "Erro ao excluir.");
+    } catch (e) {
+      toast.error("Erro ao excluir.", apiError(e, "O tipo pode estar em uso."));
     }
   };
 
   return (
-    <div className="space-y-6 animate-in fade-in">
-      <div className="flex items-center gap-4 mb-6">
-        <div className="bg-green-600 p-3 rounded-2xl text-white shadow-lg">
-          <Banknote size={28} />
-        </div>
-        <h1 className="text-2xl font-black text-slate-900">
-          Tabela de Diárias
-        </h1>
-      </div>
+    <>
+      <PageHeader
+        eyebrow="Cadastros"
+        title="Tabela de diárias"
+        description="Valores unitários usados no cálculo das solicitações."
+        icon={<Banknote size={22} />}
+      />
 
-      <div className="flex gap-6">
-        <form
-          onSubmit={handleSubmit(onSubmit)}
-          className="bg-white p-6 rounded-3xl h-fit shadow-sm border border-slate-200 w-1/3">
-          <div className="space-y-4">
-            <div>
-              <label className="text-xs font-bold text-slate-500 uppercase">
-                Descrição
-              </label>
-              <input
-                {...register("nome")}
-                required
-                className="w-full mt-1 p-3 bg-slate-50 rounded-xl border border-slate-200"
-                placeholder="Ex: Diária Nacional - Professor"
-              />
-            </div>
-            <div>
-              <label className="text-xs font-bold text-slate-500 uppercase">
-                Valor (R$)
-              </label>
-              <input
-                type="number"
-                step="0.01"
-                {...register("valor")}
-                required
-                className="w-full mt-1 p-3 bg-slate-50 rounded-xl border border-slate-200"
-                placeholder="0.00"
-              />
-            </div>
-            <button
-              disabled={loading}
-              className="w-full bg-slate-900 text-white font-bold py-3 rounded-xl hover:bg-green-600 transition-all">
-              <Plus size={18} className="inline mr-2" /> Adicionar
-            </button>
-          </div>
-        </form>
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+        <Card className="h-fit">
+          <form onSubmit={handleSubmit(onSubmit)}>
+            <CardHeader title="Novo tipo de diária" />
+            <CardBody className="space-y-4">
+              <Field label="Descrição" required>
+                <Input {...register("nome")} required placeholder="Ex.: Diária nacional – professor" />
+              </Field>
+              <Field label="Valor (R$)" required>
+                <Input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  inputMode="decimal"
+                  {...register("valor")}
+                  required
+                  placeholder="0,00"
+                  className="tabular"
+                />
+              </Field>
+              <Button type="submit" loading={loading} icon={<Plus size={16} />} className="w-full">
+                Adicionar
+              </Button>
+            </CardBody>
+          </form>
+        </Card>
 
-        <div className="flex-1 bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden">
-          <table className="w-full text-left text-sm">
-            <thead className="bg-slate-50 text-slate-500 uppercase font-black text-xs">
-              <tr>
-                <th className="p-4">Tipo</th>
-                <th className="p-4">Valor</th>
-                <th className="p-4 text-right">Ação</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {items.map((i) => (
-                <tr key={i.id} className="hover:bg-slate-50">
-                  <td className="p-4 font-medium">{i.nome}</td>
-                  <td className="p-4 font-black text-green-600">
-                    R$ {Number(i.valor).toFixed(2)}
-                  </td>
-                  <td className="p-4 text-right">
-                    <button
-                      onClick={() => handleDelete(i.id)}
-                      className="text-red-400 hover:text-red-600">
-                      <Trash2 size={16} />
-                    </button>
-                  </td>
+        <Card className="lg:col-span-2">
+          <CardHeader title="Tipos cadastrados" description={listLoading ? undefined : `${items.length} tipo(s)`} />
+          {listLoading ? (
+            <LoadingBlock />
+          ) : items.length === 0 ? (
+            <EmptyState title="Nenhum tipo de diária cadastrado." />
+          ) : (
+            <Table>
+              <THead>
+                <tr>
+                  <TH>Tipo</TH>
+                  <TH className="text-right">Valor</TH>
+                  <TH className="w-12">
+                    <span className="sr-only">Ações</span>
+                  </TH>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </THead>
+              <TBody>
+                {items.map((i) => (
+                  <TR key={i.id}>
+                    <TD className="font-medium text-ink-900">{i.nome}</TD>
+                    <TD className="tabular text-right font-semibold text-ink-900">{formatCurrency(i.valor)}</TD>
+                    <TD className="text-right">
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={() => handleDelete(i)}
+                        aria-label={`Excluir ${i.nome}`}
+                        className="text-ink-500 hover:bg-red-50 hover:text-red-700">
+                        <Trash2 size={16} />
+                      </Button>
+                    </TD>
+                  </TR>
+                ))}
+              </TBody>
+            </Table>
+          )}
+        </Card>
       </div>
-    </div>
+    </>
   );
 }

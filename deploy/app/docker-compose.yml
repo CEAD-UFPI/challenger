@@ -1,0 +1,41 @@
+# Aplicação Challenger — servidor 10.42.90.243 (veja docs/INSTALACAO.md, "Instalação com Docker").
+# O .env ao lado deste arquivo (fora do git) traz DATABASE_URL, JWT_SECRET etc.
+#   docker compose up -d --build
+name: challenger
+
+services:
+  api:
+    build: ../../back
+    image: challenger-api
+    container_name: challenger_api
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      UPLOAD_DIR: /app/uploads
+      TRUST_PROXY: 1
+    volumes:
+      - uploads:/app/uploads
+    logging: &logging
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+  web:
+    build: ../../front
+    image: challenger-web
+    container_name: challenger_web
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    logging: *logging
+
+volumes:
+  # Comprovantes dos relatórios de viagem — incluir no backup!
+  uploads:
+    name: challenger_uploads

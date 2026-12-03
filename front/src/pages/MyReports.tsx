@@ -1,207 +1,233 @@
+import { CalendarClock, CheckCircle2, Download, FileCheck, FileText, Undo2, Upload } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { isReturnValid, ReturnForm, type ReturnValue } from "../components/ReturnForm";
 import {
-  AlertCircle,
-  Calendar,
-  CheckCircle2,
-  Download,
-  FileText,
-  Loader2,
-  Undo2,
-  Upload,
-  X,
-} from "lucide-react";
-import { FormEvent, ReactNode, useEffect, useState } from "react";
+  Alert,
+  Button,
+  Card,
+  EmptyState,
+  Field,
+  Input,
+  LoadingBlock,
+  Modal,
+  PageHeader,
+  StatusBadge,
+  Textarea,
+  toast,
+} from "../components/ui";
+import { can, isTripAuthorized, REPORT_FLOW, reportActions, type StepAction } from "../lib/permissions";
+import { apiError, cn, formatCurrency, formatDate, personName } from "../lib/utils";
 import api from "../services/api";
 import { useAuthStore } from "../store/authStore";
-
-type ReportStatus = "ABERTO" | "FECHADO" | "EM_CORRECAO" | "APROVADO" | "ARQUIVADO";
-
-interface Report {
-  id: number;
-  status: ReportStatus;
-  prazoLimite: string;
-  atividadesRealizadas?: string | null;
-  comprovanteUrl?: string | null;
-  history: { id: number; acao: string; data: string; motivoRecusa?: string | null; observacao?: string | null }[];
-  detail: {
-    agentId: number;
-    agent: { firstName?: string; lastName?: string; nomeSocial?: string };
-    solicitation: { id: number; destino: string; dataVolta: string; requesterId: number };
-  };
-}
-
-const STATUS_STYLE: Record<ReportStatus, string> = {
-  ABERTO: "bg-amber-50 text-amber-700 border-amber-200",
-  EM_CORRECAO: "bg-orange-50 text-orange-700 border-orange-200",
-  FECHADO: "bg-blue-50 text-blue-700 border-blue-200",
-  APROVADO: "bg-green-50 text-green-700 border-green-200",
-  ARQUIVADO: "bg-slate-100 text-slate-600 border-slate-200",
-};
-
-const STATUS_LABEL: Record<ReportStatus, string> = {
-  ABERTO: "AGUARDANDO ENVIO",
-  EM_CORRECAO: "EM CORREÇÃO",
-  FECHADO: "EM ANÁLISE",
-  APROVADO: "APROVADO",
-  ARQUIVADO: "ARQUIVADO",
-};
-
-const MOTIVOS_RECUSA: Record<string, string> = {
-  DOCUMENTACAO_INCOMPLETA: "Documentação incompleta",
-  DADOS_INCORRETOS: "Dados incorretos",
-  FALTA_DE_COMPROVANTES: "Falta de comprovantes",
-  OUTROS: "Outros",
-};
+import type { TravelReport } from "../types";
+import { SolicitationTimeline } from "./Movimentacoes/SolicitationTimeline";
 
 const MAX_UPLOAD_MB = 10;
-const formatDate = (iso: string) => new Date(iso).toLocaleDateString("pt-BR");
+
+const isPending = (r: TravelReport) => ["ABERTO", "EM_CORRECAO", "EM_CORRECAO_FADEX"].includes(r.status);
+// O prazo só conta depois do aval final do Financeiro (relatório liberado)
+const isOverdue = (r: TravelReport) =>
+  isPending(r) && isTripAuthorized(r.detail.solicitation.status) && new Date(r.prazoLimite) < new Date();
+const lastReturn = (r: TravelReport) => r.history.find((h) => h.acao.startsWith("DEVOLVIDO"));
+const reportValue = (r: TravelReport) => Number(r.detail.qtdDiarias) * Number(r.detail.valorDiaria);
+
+const DESCRIPTION: Record<string, string> = {
+  AGENTE: "Envie os documentos das suas viagens em até 5 dias após o retorno e acompanhe a conferência.",
+  COORDENACAO: "Confira os relatórios de viagem dos agentes do seu curso. Os conferidos seguem para a FADEX.",
+  FADEX: "Relatórios já conferidos pela coordenação. O seu Ok final desconta o valor do projeto.",
+};
 
 export default function MyReports() {
-  const { user } = useAuthStore();
-  const [reports, setReports] = useState<Report[]>([]);
+  const { user, activeRole } = useAuthStore();
+  const [reports, setReports] = useState<TravelReport[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [uploadFor, setUploadFor] = useState<TravelReport | null>(null);
+  const [reviewFor, setReviewFor] = useState<TravelReport | null>(null);
+  const [onlyMine, setOnlyMine] = useState(false);
 
-  // Modal de envio (agente) e de análise (FADEX)
-  const [uploadFor, setUploadFor] = useState<Report | null>(null);
-  const [reviewFor, setReviewFor] = useState<Report | null>(null);
-
-  const isReviewer = ["ADMIN", "FINANCEIRO", "FADEX"].some((r) => user?.roles.includes(r));
-
-  const load = () =>
-    api
-      .get("/relatorios")
-      .then((res) => setReports(res.data))
-      .catch(() => setError("Não foi possível carregar os relatórios."))
-      .finally(() => setLoading(false));
+  const load = useCallback(
+    () =>
+      api
+        .get<TravelReport[]>("/relatorios")
+        .then((res) => {
+          setReports(res.data);
+          setError("");
+        })
+        .catch(() => setError("Não foi possível carregar os relatórios."))
+        .finally(() => setLoading(false)),
+    [],
+  );
 
   useEffect(() => {
     load();
-  }, []);
+  }, [load]);
 
-  const isPending = (r: Report) => r.status === "ABERTO" || r.status === "EM_CORRECAO";
-  const isOverdue = (r: Report) => isPending(r) && new Date(r.prazoLimite) < new Date();
-  const canSend = (r: Report) =>
-    isPending(r) &&
-    (r.detail.agentId === user?.id ||
-      r.detail.solicitation.requesterId === user?.id ||
-      user?.roles.includes("ADMIN"));
+  const needsMe = useCallback(
+    (r: TravelReport) => can.submitReport(r, user, activeRole) || reportActions(r, user, activeRole).length > 0,
+    [user, activeRole],
+  );
+  const actionable = useMemo(() => reports.filter(needsMe), [reports, needsMe]);
+  const visible = onlyMine ? actionable : reports;
 
   // O download precisa do token, por isso é feito via API e não por link direto
-  const download = async (r: Report) => {
+  const download = async (r: TravelReport) => {
+    const win = window.open("", "_blank"); // antes do await, para não ser barrado como pop-up
     try {
-      const res = await api.get(`/relatorios/${r.id}/comprovante`, { responseType: "blob" });
+      const res = await api.get<Blob>(`/relatorios/${r.id}/comprovante`, { responseType: "blob" });
       const url = URL.createObjectURL(res.data);
-      window.open(url, "_blank");
+      if (win) win.location.href = url;
+      else window.open(url, "_blank");
       setTimeout(() => URL.revokeObjectURL(url), 60_000);
     } catch {
-      alert("Não foi possível baixar o comprovante.");
+      win?.close();
+      toast.error("Não foi possível baixar o comprovante.");
     }
   };
 
-  const lastReturn = (r: Report) => r.history.find((h) => h.acao === "DEVOLVIDO");
-
   return (
-    <div className="space-y-8 animate-in fade-in duration-500">
-      <div className="flex flex-col gap-2">
-        <h2 className="text-3xl font-black text-slate-900">Prestação de Contas</h2>
-        <p className="text-slate-500 text-sm font-medium uppercase tracking-widest flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 text-amber-500" /> Prazo: 5 dias após o retorno.
-        </p>
-      </div>
+    <>
+      <PageHeader
+        eyebrow="Movimentações"
+        title="Relatórios de viagem"
+        description={DESCRIPTION[activeRole] ?? "Prestação de contas das viagens."}
+        icon={<FileCheck size={22} />}
+      />
 
-      {loading && (
-        <div className="flex items-center gap-2 text-slate-500">
-          <Loader2 className="animate-spin" size={18} /> Carregando...
+      {loading && <LoadingBlock />}
+      {error && <Alert tone="danger">{error}</Alert>}
+
+      {!loading && !error && (
+        <div className="mb-4 flex flex-wrap gap-2" role="group" aria-label="Filtro">
+          {[
+            { key: false, label: "Todos", count: reports.length },
+            { key: true, label: "Requer minha ação", count: actionable.length },
+          ].map((f) => (
+            <button
+              key={String(f.key)}
+              type="button"
+              aria-pressed={onlyMine === f.key}
+              onClick={() => setOnlyMine(f.key)}
+              className={cn(
+                "inline-flex h-8 items-center gap-2 rounded-full px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500",
+                onlyMine === f.key ? "bg-brand-700 text-white" : "bg-white text-ink-700 ring-1 ring-ink-200 hover:bg-ink-100",
+              )}>
+              {f.label}
+              <span className={cn("tabular rounded-full px-1.5 text-xs", onlyMine === f.key ? "bg-white/20" : "bg-ink-100 text-ink-600")}>
+                {f.count}
+              </span>
+            </button>
+          ))}
         </div>
       )}
-      {error && <p className="text-red-600 font-bold">{error}</p>}
-      {!loading && !error && reports.length === 0 && (
-        <p className="text-slate-500">Nenhum relatório de viagem encontrado.</p>
+
+      {!loading && !error && visible.length === 0 && (
+        <Card>
+          <EmptyState
+            icon={<FileText size={22} />}
+            title={onlyMine ? "Nada aguardando você." : "Nenhum relatório de viagem."}
+            description="O relatório de cada agente é liberado quando a solicitação recebe o aval final do Financeiro."
+          />
+        </Card>
       )}
 
-      <div className="grid grid-cols-1 gap-4">
-        {reports.map((report) => {
-          const overdue = isOverdue(report);
-          const agent = report.detail.agent;
-          const devolucao = report.status === "EM_CORRECAO" ? lastReturn(report) : undefined;
-          return (
-            <div
-              key={report.id}
-              className={`bg-white p-8 rounded-[35px] border ${overdue ? "border-red-200 ring-4 ring-red-50" : "border-slate-100"} flex flex-col gap-4 hover:shadow-xl transition-all`}>
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-8">
-                <div className="flex items-center gap-6">
-                  <div className={`p-5 rounded-3xl ${overdue ? "bg-red-50 text-red-600" : "bg-blue-50 text-blue-600"}`}>
-                    <FileText size={32} />
-                  </div>
-                  <div>
-                    <div className="flex items-center gap-3 mb-1">
-                      <p className="font-black text-slate-900 text-lg leading-none">
-                        Solicitação #{report.detail.solicitation.id}
-                      </p>
-                      <span className={`text-[10px] font-black px-3 py-1 rounded-full border ${STATUS_STYLE[report.status]}`}>
-                        {overdue ? "ATRASADO" : STATUS_LABEL[report.status]}
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-500 font-bold uppercase">
-                      {agent.nomeSocial || `${agent.firstName ?? ""} ${agent.lastName ?? ""}`} •{" "}
-                      {report.detail.solicitation.destino} • Retorno:{" "}
-                      {formatDate(report.detail.solicitation.dataVolta)}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex flex-col md:items-end gap-3">
-                  <div className="flex items-center gap-2 text-[10px] font-black text-slate-400 uppercase">
-                    <Calendar size={14} /> Prazo Final:{" "}
-                    <span className={overdue ? "text-red-600" : "text-slate-800"}>
-                      {formatDate(report.prazoLimite)}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap gap-2 md:justify-end">
-                    {report.comprovanteUrl && (
-                      <button
-                        onClick={() => download(report)}
-                        className="text-xs font-black px-4 py-3 rounded-2xl flex items-center gap-2 bg-slate-100 text-slate-700 hover:bg-slate-200">
-                        <Download size={16} /> Comprovante
-                      </button>
-                    )}
-                    {canSend(report) && (
-                      <button
-                        onClick={() => setUploadFor(report)}
-                        className="bg-slate-900 text-white text-xs font-black px-6 py-3 rounded-2xl flex items-center gap-2 hover:bg-blue-600 transition-all">
-                        <Upload size={16} />
-                        {report.status === "EM_CORRECAO" ? "Reenviar Comprovante" : "Enviar Comprovante"}
-                      </button>
-                    )}
-                    {isReviewer && report.status === "FECHADO" && (
-                      <button
-                        onClick={() => setReviewFor(report)}
-                        className="bg-blue-600 text-white text-xs font-black px-6 py-3 rounded-2xl flex items-center gap-2 hover:bg-blue-700 transition-all">
-                        <CheckCircle2 size={16} /> Analisar
-                      </button>
-                    )}
-                    {report.status === "APROVADO" && (
-                      <div className="text-[10px] text-green-600 font-black flex items-center gap-2 bg-green-50 px-5 py-2.5 rounded-full border border-green-100">
-                        <CheckCircle2 size={16} /> Aprovado pela FADEX
+      {visible.length > 0 && (
+        <ul className="space-y-3">
+          {visible.map((report) => {
+            const overdue = isOverdue(report);
+            const devolucao = ["EM_CORRECAO", "EM_CORRECAO_FADEX"].includes(report.status) ? lastReturn(report) : undefined;
+            const actions = reportActions(report, user, activeRole);
+            const stage = REPORT_FLOW[report.status]?.stage;
+            const waitingApproval = report.status === "ABERTO" && !isTripAuthorized(report.detail.solicitation.status);
+            return (
+              <li key={report.id}>
+                <Card className={cn("relative overflow-hidden", overdue && "border-red-300")}>
+                  {overdue && <span aria-hidden className="absolute inset-y-0 left-0 w-1 bg-red-600" />}
+                  <div className="flex flex-col gap-4 p-5 sm:px-6 md:flex-row md:items-center md:justify-between">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <h2 className="font-semibold text-ink-950">
+                          {personName(report.detail.agent)}
+                          <span className="ml-2 text-sm font-normal text-ink-500">Solicitação #{report.detail.solicitation.id}</span>
+                        </h2>
+                        <StatusBadge kind="report" status={report.status} overdue={overdue} />
                       </div>
-                    )}
-                  </div>
-                </div>
-              </div>
+                      <p className="mt-1 text-sm text-ink-600">
+                        {report.detail.solicitation.origem} → {report.detail.solicitation.destino}
+                        <span className="mx-1.5 text-ink-300">·</span>
+                        retorno em {formatDate(report.detail.dataVolta ?? report.detail.solicitation.dataVolta)}
+                        {report.detail.solicitation.course && (
+                          <>
+                            <span className="mx-1.5 text-ink-300">·</span>
+                            {report.detail.solicitation.course.nome}
+                          </>
+                        )}
+                      </p>
+                      <p className={cn("tabular mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm", overdue ? "font-semibold text-red-700" : "text-ink-600")}>
+                        <span className="inline-flex items-center gap-1.5">
+                          <CalendarClock size={15} aria-hidden /> Prazo: {formatDate(report.prazoLimite)}
+                        </span>
+                        <span className="text-ink-500">Valor: {formatCurrency(reportValue(report))}</span>
+                        {stage && <span className="text-ink-500">Etapa: {stage}</span>}
+                        {waitingApproval && <span className="text-ink-500">Liberado após o aval do Financeiro</span>}
+                      </p>
+                    </div>
 
-              {devolucao && (
-                <div className="bg-orange-50 border border-orange-200 text-orange-800 p-4 rounded-2xl text-sm">
-                  <p className="font-black uppercase text-[10px] tracking-widest mb-1">
-                    Devolvido em {formatDate(devolucao.data)}:{" "}
-                    {MOTIVOS_RECUSA[devolucao.motivoRecusa ?? ""] ?? devolucao.motivoRecusa}
-                  </p>
-                  {devolucao.observacao}
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
+                    <div className="flex flex-wrap gap-2 md:justify-end">
+                      {report.comprovanteUrl && (
+                        <Button variant="outline" onClick={() => download(report)} icon={<Download size={16} />}>
+                          Comprovante
+                        </Button>
+                      )}
+                      {can.submitReport(report, user, activeRole) && (
+                        <Button onClick={() => setUploadFor(report)} icon={<Upload size={16} />}>
+                          {report.status === "ABERTO" ? "Enviar documentos" : report.status === "ENVIADO" ? "Trocar documentos" : "Corrigir e reenviar"}
+                        </Button>
+                      )}
+                      {actions.length > 0 && (
+                        <Button onClick={() => setReviewFor(report)} icon={<CheckCircle2 size={16} />}>
+                          Conferir
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+
+                  {devolucao && (
+                    <div className="border-t border-red-200 bg-red-50 px-5 py-3 text-sm text-red-900 sm:px-6">
+                      <p className="font-semibold">
+                        Devolvido em {formatDate(devolucao.data)}
+                        {report.status === "EM_CORRECAO_FADEX" ? " pela FADEX — o reenvio volta direto para ela." : " pela coordenação."}
+                      </p>
+                      {devolucao.observacao && <p className="mt-0.5 whitespace-pre-wrap">{devolucao.observacao}</p>}
+                      {!!devolucao.erros?.length && (
+                        <ul className="mt-1.5 space-y-0.5">
+                          {devolucao.erros.map((e) => (
+                            <li key={e.tipoErro.id}>
+                              <strong>{e.tipoErro.nome}</strong>
+                              {e.tipoErro.orientacao && <span> — {e.tipoErro.orientacao}</span>}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
+
+                  {report.history.length > 0 && (
+                    <details className="border-t border-ink-100 px-5 py-3 sm:px-6">
+                      <summary className="cursor-pointer select-none text-sm font-medium text-ink-600 hover:text-ink-900">
+                        Histórico ({report.history.length})
+                      </summary>
+                      <div className="pt-4">
+                        <SolicitationTimeline history={report.history} />
+                      </div>
+                    </details>
+                  )}
+                </Card>
+              </li>
+            );
+          })}
+        </ul>
+      )}
 
       {uploadFor && (
         <UploadModal
@@ -209,6 +235,7 @@ export default function MyReports() {
           onClose={() => setUploadFor(null)}
           onDone={() => {
             setUploadFor(null);
+            toast.success("Documentos enviados para conferência.");
             load();
           }}
         />
@@ -216,33 +243,21 @@ export default function MyReports() {
       {reviewFor && (
         <ReviewModal
           report={reviewFor}
+          actions={reportActions(reviewFor, user, activeRole)}
           onDownload={() => download(reviewFor)}
           onClose={() => setReviewFor(null)}
-          onDone={() => {
+          onDone={(msg) => {
             setReviewFor(null);
+            toast.success(msg);
             load();
           }}
         />
       )}
-    </div>
+    </>
   );
 }
 
-const Modal = ({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) => (
-  <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-    <div className="bg-white w-full max-w-xl rounded-[2rem] shadow-2xl p-8 space-y-6">
-      <div className="flex justify-between items-center">
-        <h3 className="text-xl font-black text-slate-900">{title}</h3>
-        <button onClick={onClose} className="p-2 hover:bg-slate-100 rounded-full text-slate-400">
-          <X />
-        </button>
-      </div>
-      {children}
-    </div>
-  </div>
-);
-
-function UploadModal({ report, onClose, onDone }: { report: Report; onClose: () => void; onDone: () => void }) {
+function UploadModal({ report, onClose, onDone }: { report: TravelReport; onClose: () => void; onDone: () => void }) {
   const [file, setFile] = useState<File | null>(null);
   const [atividades, setAtividades] = useState(report.atividadesRealizadas ?? "");
   const [sending, setSending] = useState(false);
@@ -252,12 +267,8 @@ function UploadModal({ report, onClose, onDone }: { report: Report; onClose: () 
     e.preventDefault();
     setError("");
     if (!file) return setError("Selecione o arquivo do comprovante.");
-    if (file.size > MAX_UPLOAD_MB * 1024 * 1024) {
-      return setError(`O arquivo deve ter no máximo ${MAX_UPLOAD_MB} MB.`);
-    }
-    if (atividades.trim().length < 10) {
-      return setError("Descreva as atividades realizadas (mín. 10 caracteres).");
-    }
+    if (file.size > MAX_UPLOAD_MB * 1024 * 1024) return setError(`O arquivo deve ter no máximo ${MAX_UPLOAD_MB} MB.`);
+    if (atividades.trim().length < 10) return setError("Descreva as atividades realizadas (mín. 10 caracteres).");
 
     const form = new FormData();
     form.append("file", file);
@@ -266,49 +277,45 @@ function UploadModal({ report, onClose, onDone }: { report: Report; onClose: () 
     setSending(true);
     try {
       // Content-Type é definido pelo navegador (multipart com boundary)
-      await api.post(`/relatorios/${report.id}/comprovante`, form, {
-        headers: { "Content-Type": undefined },
-      });
+      await api.post(`/relatorios/${report.id}/comprovante`, form, { headers: { "Content-Type": undefined } });
       onDone();
-    } catch (err: any) {
-      setError(err.response?.data?.error || "Erro ao enviar o comprovante.");
+    } catch (err) {
+      setError(apiError(err, "Erro ao enviar os documentos."));
     } finally {
       setSending(false);
     }
   };
 
   return (
-    <Modal title={`Prestação de contas — Solicitação #${report.detail.solicitation.id}`} onClose={onClose}>
-      <form onSubmit={submit} className="space-y-4">
-        {error && <div className="p-3 rounded-xl bg-red-50 text-red-700 text-sm font-bold">{error}</div>}
-        <div>
-          <label className="text-[10px] font-black text-slate-400 uppercase ml-1">Atividades realizadas</label>
-          <textarea
+    <Modal
+      open
+      onClose={onClose}
+      dismissible={!sending}
+      title="Documentos da viagem"
+      description={`Solicitação #${report.detail.solicitation.id} · ${report.detail.solicitation.destino}`}
+      footer={
+        <>
+          <Button variant="outline" onClick={onClose} disabled={sending}>
+            Cancelar
+          </Button>
+          <Button type="submit" form="upload-form" loading={sending} icon={<Upload size={16} />}>
+            {sending ? "Enviando..." : "Enviar"}
+          </Button>
+        </>
+      }>
+      <form id="upload-form" onSubmit={submit} className="space-y-5">
+        {error && <Alert tone="danger">{error}</Alert>}
+        <Field label="Atividades realizadas" required hint="Mínimo de 10 caracteres.">
+          <Textarea
             value={atividades}
             onChange={(e) => setAtividades(e.target.value)}
-            rows={4}
-            className="w-full mt-1 p-3 bg-slate-50 rounded-xl border border-slate-200 outline-none focus:ring-2 focus:ring-blue-500 text-sm"
+            rows={5}
             placeholder="Descreva as atividades desenvolvidas durante a viagem..."
           />
-        </div>
-        <div>
-          <label className="text-[10px] font-black text-slate-400 uppercase ml-1">
-            Comprovante (PDF, JPG ou PNG — até {MAX_UPLOAD_MB} MB)
-          </label>
-          <input
-            type="file"
-            accept="application/pdf,image/jpeg,image/png"
-            onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-            className="w-full mt-1 p-3 bg-slate-50 rounded-xl border border-slate-200 text-sm"
-          />
-        </div>
-        <button
-          type="submit"
-          disabled={sending}
-          className="w-full bg-slate-900 text-white font-black py-4 rounded-2xl hover:bg-blue-600 transition-all flex justify-center items-center gap-2 disabled:opacity-50">
-          {sending ? <Loader2 className="animate-spin" size={18} /> : <Upload size={18} />}
-          {sending ? "Enviando..." : "Enviar para análise"}
-        </button>
+        </Field>
+        <Field label="Comprovantes" required hint={`Um arquivo PDF, JPG ou PNG, até ${MAX_UPLOAD_MB} MB.`}>
+          <Input type="file" accept="application/pdf,image/jpeg,image/png" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+        </Field>
       </form>
     </Modal>
   );
@@ -316,90 +323,84 @@ function UploadModal({ report, onClose, onDone }: { report: Report; onClose: () 
 
 function ReviewModal({
   report,
+  actions,
   onDownload,
   onClose,
   onDone,
 }: {
-  report: Report;
+  report: TravelReport;
+  actions: StepAction[];
   onDownload: () => void;
   onClose: () => void;
-  onDone: () => void;
+  onDone: (message: string) => void;
 }) {
   const [rejecting, setRejecting] = useState(false);
-  const [motivoRecusa, setMotivoRecusa] = useState("");
-  const [observacao, setObservacao] = useState("");
+  const [devolucao, setDevolucao] = useState<ReturnValue>({ tipoErroIds: [], descricao: "" });
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
 
-  const review = async (action: "APPROVE" | "REJECT") => {
+  const review = async (step: StepAction) => {
     setError("");
-    if (action === "REJECT" && !motivoRecusa) return setError("Selecione o motivo da devolução.");
+    if (step.action === "REJECT" && !rejecting) return setRejecting(true);
+    if (step.action === "REJECT" && !isReturnValid(devolucao)) {
+      return setError("Marque ao menos um tipo de erro e descreva o problema (mín. 5 caracteres).");
+    }
     setSending(true);
     try {
       await api.patch(`/relatorios/${report.id}/status`, {
-        action,
-        ...(action === "REJECT" && { motivoRecusa }),
-        observacao: observacao.trim() || undefined,
+        action: step.action,
+        ...(step.action === "REJECT" && { tipoErroIds: devolucao.tipoErroIds, observacao: devolucao.descricao.trim() }),
       });
-      onDone();
-    } catch (err: any) {
-      setError(err.response?.data?.error || "Erro ao registrar a análise.");
+      onDone(step.done);
+    } catch (err) {
+      setError(apiError(err, "Erro ao registrar a conferência."));
     } finally {
       setSending(false);
     }
   };
 
   return (
-    <Modal title={`Analisar relatório — Solicitação #${report.detail.solicitation.id}`} onClose={onClose}>
-      {error && <div className="p-3 rounded-xl bg-red-50 text-red-700 text-sm font-bold">{error}</div>}
-      <div className="bg-slate-50 p-4 rounded-2xl space-y-2">
-        <p className="text-[10px] font-black text-slate-400 uppercase">Atividades realizadas</p>
-        <p className="text-sm text-slate-700 whitespace-pre-wrap">{report.atividadesRealizadas}</p>
-      </div>
-      <button
-        onClick={onDownload}
-        className="text-sm font-bold px-4 py-3 rounded-xl flex items-center gap-2 bg-slate-100 text-slate-700 hover:bg-slate-200">
-        <Download size={16} /> Abrir comprovante
-      </button>
-
-      {rejecting && (
-        <div className="space-y-3">
-          <select
-            value={motivoRecusa}
-            onChange={(e) => setMotivoRecusa(e.target.value)}
-            className="w-full p-3 bg-slate-50 rounded-xl border border-slate-200 text-sm font-bold">
-            <option value="">Motivo da devolução...</option>
-            {Object.entries(MOTIVOS_RECUSA).map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
+    <Modal
+      open
+      onClose={onClose}
+      dismissible={!sending}
+      size="lg"
+      title="Conferir relatório de viagem"
+      description={`Solicitação #${report.detail.solicitation.id} · ${personName(report.detail.agent)} · ${formatCurrency(reportValue(report))}`}
+      footer={
+        <>
+          {rejecting && (
+            <Button variant="ghost" onClick={() => setRejecting(false)} disabled={sending}>
+              Voltar
+            </Button>
+          )}
+          {actions
+            .filter((a) => !rejecting || a.action === "REJECT")
+            .map((a) => (
+              <Button
+                key={a.action}
+                variant={a.action === "REJECT" && rejecting ? "danger" : a.variant}
+                loading={sending}
+                disabled={sending}
+                onClick={() => review(a)}
+                icon={a.action === "REJECT" ? <Undo2 size={16} /> : <CheckCircle2 size={16} />}>
+                {a.action === "REJECT" && rejecting ? "Confirmar devolução" : a.label}
+              </Button>
             ))}
-          </select>
-          <textarea
-            value={observacao}
-            onChange={(e) => setObservacao(e.target.value)}
-            rows={3}
-            placeholder="Observações para o agente (opcional)"
-            className="w-full p-3 bg-slate-50 rounded-xl border border-slate-200 text-sm"
-          />
-        </div>
-      )}
-
-      <div className="flex flex-col md:flex-row justify-end gap-3">
-        <button
-          disabled={sending}
-          onClick={() => (rejecting ? review("REJECT") : setRejecting(true))}
-          className="px-6 py-3 rounded-xl font-bold text-red-600 bg-red-50 hover:bg-red-100 flex items-center justify-center gap-2 disabled:opacity-50">
-          <Undo2 size={18} /> {rejecting ? "Confirmar devolução" : "Devolver para correção"}
-        </button>
-        {!rejecting && (
-          <button
-            disabled={sending}
-            onClick={() => review("APPROVE")}
-            className="px-6 py-3 rounded-xl font-bold text-white bg-emerald-600 hover:bg-emerald-700 flex items-center justify-center gap-2 disabled:opacity-50">
-            <CheckCircle2 size={18} /> Aprovar
-          </button>
-        )}
+        </>
+      }>
+      <div className="space-y-5">
+        {error && <Alert tone="danger">{error}</Alert>}
+        <section>
+          <h3 className="eyebrow mb-2">Atividades realizadas</h3>
+          <p className="whitespace-pre-wrap rounded-lg border border-ink-200 bg-ink-25 p-4 text-[15px] leading-relaxed text-ink-800">
+            {report.atividadesRealizadas || "—"}
+          </p>
+        </section>
+        <Button variant="outline" onClick={onDownload} icon={<Download size={16} />}>
+          Abrir comprovante
+        </Button>
+        {rejecting && <ReturnForm alvo="RELATORIO" value={devolucao} onChange={setDevolucao} />}
       </div>
     </Modal>
   );

@@ -239,19 +239,34 @@ ls /var/www/challenger
 
 ### B9. Configurar o Nginx
 
-A configuração já está no repositório (`deploy/nginx/challenger.conf`):
+A configuração está no repositório em dois arquivos:
+
+- `deploy/nginx/challenger-app.conf`: trecho comum, com frontend, API, cabeçalhos de segurança e cache.
+- `deploy/nginx/challenger.conf`: os blocos de servidor. A porta 80 redireciona para a 443 (HTTPS).
 
 ```bash
+sudo mkdir -p /etc/nginx/snippets
+sudo cp /opt/challenger/deploy/nginx/challenger-app.conf /etc/nginx/snippets/challenger-app.conf
 sudo cp /opt/challenger/deploy/nginx/challenger.conf /etc/nginx/sites-available/challenger
 sudo ln -sf /etc/nginx/sites-available/challenger /etc/nginx/sites-enabled/challenger
 sudo rm -f /etc/nginx/sites-enabled/default
+```
+
+**Ainda sem certificado (só homologação):** edite `/etc/nginx/sites-available/challenger`:
+
+1. Comente (com `#`) todo o bloco `server { listen 443 ... }`.
+2. No bloco da porta 80, troque `return 301 https://$host$request_uri;` por `include snippets/challenger-app.conf;`.
+
+**Com certificado:** siga o B12 antes de recarregar.
+
+```bash
 sudo nginx -t
 sudo systemctl reload nginx
 ```
 
 ✅ **Esperado:** `syntax is ok` e `test is successful`.
 
-Se o firewall (`ufw`) estiver ativo, libere o HTTP. Confira antes:
+Se o firewall (`ufw`) estiver ativo, libere o HTTP e o HTTPS. Confira antes:
 
 ```bash
 sudo ufw status
@@ -261,7 +276,7 @@ Só se aparecer `Status: active`:
 
 ```bash
 sudo ufw allow OpenSSH
-sudo ufw allow 'Nginx HTTP'
+sudo ufw allow 'Nginx Full'
 ```
 
 > ⚠️ Não rode `ufw enable` se ele estiver inativo, a menos que tenha liberado o SSH antes. Isso pode cortar seu acesso à máquina.
@@ -269,10 +284,10 @@ sudo ufw allow 'Nginx HTTP'
 Teste pela rede, a partir do seu computador ou da própria .243:
 
 ```bash
-curl http://10.42.90.243/api/health
+curl -k https://10.42.90.243/api/health    # ou http:// em homologação sem certificado
 ```
 
-✅ **Esperado:** `{"status":"ok"}`. Agora abra **http://10.42.90.243** no navegador. A tela de login deve aparecer.
+✅ **Esperado:** `{"status":"ok"}`. Agora abra o endereço no navegador. A tela de login deve aparecer.
 
 ### B10. Restringir a porta do banco à 10.42.90.243 (executar na .242)
 
@@ -358,25 +373,45 @@ Adicione:
 
 > O banco guarda apenas o **nome** dos arquivos. O conteúdo dos comprovantes só existe em `/var/lib/challenger/uploads`, então os dois backups são necessários. O ideal é copiar ambos periodicamente para fora dos servidores.
 
-### B12. HTTPS (quando houver um nome de domínio)
+### B12. HTTPS (obrigatório em produção)
 
-O certificado gratuito (Let's Encrypt) exige um **nome de domínio** apontando para a .243 e acessível pela internet. Ele não funciona só com o IP. Quando o domínio existir:
+> 🔒 Sem HTTPS, senhas, tokens de sessão, CPF e dados bancários trafegam em texto puro pela rede. **Não coloque o sistema em produção sem este passo.**
 
-1. No `back/.env`, troque `CORS_ORIGIN` e `FRONTEND_URL` para `https://<dominio>` e rode `pm2 restart challenger-api`.
-2. Em `/etc/nginx/sites-available/challenger`, troque `server_name 10.42.90.243 _;` por `server_name <dominio>;`.
-3. Rode os comandos:
-   ```bash
-   sudo apt install -y certbot python3-certbot-nginx
-   sudo certbot --nginx -d <dominio>
-   ```
+Você precisa de um **nome de domínio** (ex.: `diarias.cead.ufpi.br`) apontando para a .243 e de um certificado. Há dois caminhos:
+
+**Opção 1: certificado do NTI/UFPI** (recomendado para servidor só da rede interna).
+
+```bash
+sudo mkdir -p /etc/ssl/challenger
+sudo cp fullchain.pem /etc/ssl/challenger/fullchain.pem   # certificado + cadeia intermediária
+sudo cp privkey.pem   /etc/ssl/challenger/privkey.pem
+sudo chmod 600 /etc/ssl/challenger/privkey.pem
+```
+
+**Opção 2: Let's Encrypt.** Só funciona se o domínio for acessível pela internet.
+
+```bash
+sudo apt install -y certbot python3-certbot-nginx
+sudo certbot certonly --nginx -d <dominio>
+```
+
+Em seguida, aponte `ssl_certificate` e `ssl_certificate_key` para `/etc/letsencrypt/live/<dominio>/`.
+
+Depois, nos dois casos:
+
+1. Em `/etc/nginx/sites-available/challenger`, troque `server_name diarias.cead.ufpi.br;` pelo domínio real. Desfaça as alterações de homologação do B9, se as tiver feito.
+2. `sudo nginx -t && sudo systemctl reload nginx`
+3. No `back/.env`, troque `CORS_ORIGIN` e `FRONTEND_URL` para `https://<dominio>` e rode `pm2 restart challenger-api`.
+4. No `front/.env`, use `VITE_API_URL=https://<dominio>/api`, recompile o frontend (B8) e copie o `dist/`.
 
 ### B13. Primeiro acesso
 
-1. Abra **http://10.42.90.243** e entre com `admin@ufpi.edu.br` e a senha usada no B6.
-2. Vá em **Meu Perfil → Alterar Senha** se quiser trocar a senha inicial.
-3. Cadastre os dados de apoio: **Cursos, Bancos, Destinos, Objetivos, Tipos de Diária e Projetos**.
+1. Abra o endereço do sistema e entre com `admin@ufpi.edu.br` e a senha usada no B6.
+2. Vá em **Meu Perfil → Alterar Senha** e troque a senha inicial. A senha precisa ter 8+ caracteres, com letras e números.
+3. Troque o perfil ativo para **Administração** ou **Financeiro** e cadastre os dados de apoio: **Cursos, Polos, Cargos** (marque os que podem ir a solicitações de qualquer curso), **Bancos, Objetivos, Tipos de diária, Tipos de erro e Projetos**.
 4. Em **Agentes**, cadastre os usuários. Cada um recebe um e-mail de convite, válido por 48h, para criar a própria senha.
-5. Em **Solicitantes**, vincule a um curso os usuários que poderão abrir solicitações de viagem.
+5. Em **Coordenações** (perfil Administração), vincule cada coordenador ao seu curso. Isso habilita o perfil Coordenação para ele.
+6. Os demais perfis (Direção, Financeiro, FADEX, Administração) são concedidos em **Agentes**, pelo perfil Administração.
 
 ---
 
@@ -399,7 +434,14 @@ npm run build
 sudo rsync -a --delete dist/ /var/www/challenger/
 ```
 
-Se a configuração do Nginx mudar no repositório, repita o B9.
+Se a configuração do Nginx mudar no repositório, repita o B9 (e o B12).
+
+> **Atualização para a versão com perfis e auditoria (dez/2026):**
+> - As migrations renomeiam os status (as solicitações em andamento continuam onde estavam), criam cargos, tipos de erro (com os motivos de devolução antigos migrados) e o extrato dos projetos. **Faça o backup antes.**
+> - Depois de atualizar, cadastre os **Cargos** e vincule-os aos agentes: sem cargo, o agente só pode ser incluído em solicitações do próprio curso.
+> - A migration `auditoria_status_sessao` converte o status dos usuários para um tipo próprio e preenche o valor das diárias já registradas. Os dados são preservados, mas **faça o backup antes**.
+> - Depois da atualização, todos precisam fazer login novamente.
+> - O Nginx passou a usar dois arquivos. Refaça o B9.
 
 ---
 
@@ -417,6 +459,18 @@ TEST_DATABASE_URL="postgresql://USUARIO:SENHA@localhost:5432/cead_db_test?schema
 ```
 
 > **Nunca** aponte `TEST_DATABASE_URL` para o banco da .242. A suíte se recusa a rodar se ele for igual a `DATABASE_URL`, mas não detecta outros bancos reais.
+
+## Dados de demonstração (homologação/desenvolvimento)
+
+Para conhecer o sistema com dados em todas as etapas (solicitações em cada status, devoluções classificadas, correções, relatórios em cada fase, projeto com saldo negativo, agente bloqueado por atraso), rode num banco **recém-migrado e vazio**:
+
+```bash
+cd back
+npm run db:migrate
+npm run db:seed:demo
+```
+
+As movimentações passam pela própria API, então os históricos e indicadores são reais. A senha de todos os usuários é `123456` (troque com `DEMO_PASSWORD=...`). O script se recusa a rodar com `NODE_ENV=production` ou se já houver solicitações no banco. **Não use em produção.**
 
 ## Ambiente de desenvolvimento local (resumo)
 

@@ -2,22 +2,28 @@ import bcrypt from "bcryptjs";
 import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../lib/prisma";
+import { userDetailSelect } from "../lib/selects";
 import { authenticate } from "../middlewares/auth";
 import { authRateLimit, emailRateLimit } from "../middlewares/rateLimit";
 import { password } from "../schemas/common";
 import { sendResetPasswordEmail } from "../services/emailService";
 import {
   buildSession,
-  verifyOneTimeToken,
+  displayName,
+  hashPassword,
   signOneTimeToken,
+  verifyOneTimeToken,
 } from "../services/authService";
 import { AppError } from "../utils/AppError";
 
 export const authRouter = Router();
 
+// Hash fictício: a resposta leva o mesmo tempo exista ou não o e-mail (evita enumeração)
+const DUMMY_HASH = bcrypt.hashSync("senha-inexistente", 12);
+
 const loginSchema = z.object({
-  email: z.string().trim().toLowerCase().min(1),
-  password: z.string().min(1),
+  email: z.string().trim().toLowerCase().min(1).max(254),
+  password: z.string().min(1).max(200),
 });
 
 authRouter.post("/login", authRateLimit, async (req, res) => {
@@ -25,14 +31,20 @@ authRouter.post("/login", authRateLimit, async (req, res) => {
 
   const user = await prisma.user.findFirst({
     where: { email: { equals: email, mode: "insensitive" } },
-    include: { solicitantProfile: true },
+    include: { solicitantProfile: { select: { courseId: true } } },
   });
 
-  if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
-    throw new AppError("Credenciais inválidas.", 401);
+  const valid = await bcrypt.compare(password, user?.passwordHash ?? DUMMY_HASH);
+  if (!user || !valid) throw new AppError("E-mail ou senha incorretos.", 401);
+
+  if (user.status === "PENDENTE") {
+    throw new AppError(
+      "Sua conta ainda não foi ativada. Use o link do convite enviado por e-mail.",
+      403,
+    );
   }
-  if (user.status !== "ATIVO") {
-    throw new AppError("Sua conta está pendente de ativação ou foi bloqueada.", 403);
+  if (user.status === "BLOQUEADO") {
+    throw new AppError("Sua conta está bloqueada. Procure a administração do sistema.", 403);
   }
 
   res.json(buildSession(user));
@@ -42,22 +54,23 @@ authRouter.post("/login", authRateLimit, async (req, res) => {
 authRouter.get("/me", authenticate, async (req, res) => {
   const user = await prisma.user.findUnique({
     where: { id: req.user!.id },
-    include: { course: true, banco: true, solicitantProfile: true },
+    select: { ...userDetailSelect, solicitantProfile: { select: { courseId: true } } },
   });
   if (!user) throw new AppError("Usuário não encontrado", 404);
 
-  const { user: sessionUser } = buildSession(user);
-  res.json({ ...user, ...sessionUser });
+  res.json({ ...user, ...req.user!, name: displayName(user) });
 });
 
+const optionalText = (max = 120) => z.string().trim().max(max).nullish();
+
 const updateMeSchema = z.object({
-  telefone: z.string().trim().nullish(),
-  celular: z.string().trim().nullish(),
-  cep: z.string().trim().nullish(),
-  endereco: z.string().trim().nullish(),
-  numero: z.string().trim().nullish(),
-  bairro: z.string().trim().nullish(),
-  cidade: z.string().trim().nullish(),
+  telefone: optionalText(20),
+  celular: optionalText(20),
+  cep: optionalText(9),
+  endereco: optionalText(),
+  numero: optionalText(10),
+  bairro: optionalText(),
+  cidade: optionalText(),
   estado: z
     .enum([
       "AC", "AL", "AP", "AM", "BA", "CE", "DF", "ES", "GO", "MA", "MT", "MS", "MG", "PA",
@@ -67,12 +80,12 @@ const updateMeSchema = z.object({
     .nullish(),
   bancoId: z.union([z.coerce.number().int(), z.literal(""), z.null()]).optional(),
   bankId: z.union([z.coerce.number().int(), z.literal(""), z.null()]).optional(),
-  agencia: z.string().trim().nullish(),
-  conta: z.string().trim().nullish(),
+  agencia: optionalText(20),
+  conta: optionalText(20),
 });
 
-// O agente só pode alterar contato, endereço e dados bancários.
-// Demais campos enviados (id, roles, cpf...) são ignorados.
+// O usuário só altera contato, endereço e dados bancários.
+// Demais campos enviados (id, roles, cpf, e-mail...) são ignorados.
 authRouter.put("/me", authenticate, async (req, res) => {
   const body = updateMeSchema.parse(req.body);
   const rawBank = body.bancoId !== undefined ? body.bancoId : body.bankId;
@@ -93,7 +106,7 @@ authRouter.put("/me", authenticate, async (req, res) => {
       agencia: empty(body.agencia),
       conta: empty(body.conta),
     },
-    include: { course: true, banco: true },
+    select: userDetailSelect,
   });
 
   res.json({ message: "Perfil atualizado com sucesso!", user });
@@ -109,7 +122,7 @@ const changePasswordSchema = z
     path: ["novaSenha"],
   });
 
-// Troca de senha pelo próprio usuário logado
+// Troca de senha: encerra as outras sessões e devolve um token novo para esta
 authRouter.put("/me/senha", authenticate, authRateLimit, async (req, res) => {
   const { senhaAtual, novaSenha } = changePasswordSchema.parse(req.body);
   const user = await prisma.user.findUnique({ where: { id: req.user!.id } });
@@ -117,11 +130,13 @@ authRouter.put("/me/senha", authenticate, authRateLimit, async (req, res) => {
     throw new AppError("Senha atual incorreta.", 400);
   }
 
-  await prisma.user.update({
+  const updated = await prisma.user.update({
     where: { id: user.id },
-    data: { passwordHash: await bcrypt.hash(novaSenha, 10) },
+    data: { passwordHash: await hashPassword(novaSenha), sessionVersion: { increment: 1 } },
+    include: { solicitantProfile: { select: { courseId: true } } },
   });
-  res.json({ message: "Senha alterada com sucesso!" });
+  const { token } = buildSession(updated);
+  res.json({ message: "Senha alterada com sucesso!", token });
 });
 
 authRouter.post("/auth/forgot-password", emailRateLimit, async (req, res) => {
@@ -136,11 +151,7 @@ authRouter.post("/auth/forgot-password", emailRateLimit, async (req, res) => {
   // Resposta idêntica exista ou não o e-mail (evita enumeração de usuários)
   if (user && user.status !== "BLOQUEADO") {
     const token = signOneTimeToken(user, "reset", "1h");
-    await sendResetPasswordEmail(
-      user.email,
-      user.nomeSocial || user.firstName || "Usuário",
-      token,
-    );
+    await sendResetPasswordEmail(user.email, user.nomeSocial || user.firstName || "Usuário", token);
   }
 
   res.json({
@@ -153,14 +164,15 @@ const tokenPasswordSchema = z.object({
   password,
 });
 
-authRouter.post("/auth/reset-password", async (req, res) => {
+authRouter.post("/auth/reset-password", emailRateLimit, async (req, res) => {
   const { token, password } = tokenPasswordSchema.parse(req.body);
   const user = await verifyOneTimeToken(token, "reset");
 
   await prisma.user.update({
     where: { id: user.id },
     data: {
-      passwordHash: await bcrypt.hash(password, 10),
+      passwordHash: await hashPassword(password),
+      sessionVersion: { increment: 1 },
       // Quem ainda não concluiu o convite é ativado (a posse do e-mail foi comprovada)
       ...(user.status === "PENDENTE" && { status: "ATIVO" }),
     },
@@ -170,15 +182,18 @@ authRouter.post("/auth/reset-password", async (req, res) => {
 });
 
 // Agente define a senha pelo link do convite e ativa a conta
-authRouter.post("/users/completar-cadastro", async (req, res) => {
+authRouter.post("/users/completar-cadastro", emailRateLimit, async (req, res) => {
   const { token, password } = tokenPasswordSchema.parse(req.body);
   const user = await verifyOneTimeToken(token, "invite");
 
   await prisma.user.update({
     where: { id: user.id },
-    data: { passwordHash: await bcrypt.hash(password, 10), status: "ATIVO" },
+    data: {
+      passwordHash: await hashPassword(password),
+      sessionVersion: { increment: 1 },
+      status: "ATIVO",
+    },
   });
 
   res.json({ message: "Senha criada! Você já pode fazer login." });
 });
-

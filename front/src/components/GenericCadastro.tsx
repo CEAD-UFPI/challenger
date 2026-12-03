@@ -1,151 +1,161 @@
-import { AlertCircle, Plus, Trash2 } from "lucide-react";
-import React, { useEffect, useState } from "react";
+import { Plus, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useForm } from "react-hook-form";
+import { apiError } from "../lib/utils";
 import api from "../services/api";
+import {
+  Button,
+  Card,
+  CardBody,
+  CardHeader,
+  EmptyState,
+  Field,
+  Input,
+  LoadingBlock,
+  PageHeader,
+  confirmDialog,
+  toast,
+} from "./ui";
 
 interface GenericProps {
   title: string;
+  description?: string;
   endpoint: string;
   fieldName: string;
   label: string;
-  icon: React.ReactNode;
+  icon: ReactNode;
 }
 
-export default function GenericCadastro({
-  title,
-  endpoint,
-  fieldName,
-  label,
-  icon,
-}: GenericProps) {
-  const [items, setItems] = useState<any[]>([]);
-  const { register, handleSubmit, reset } = useForm();
-  const [loading, setLoading] = useState(false);
+type Item = { id: number } & Record<string, unknown>;
 
-  const loadItems = async () => {
+export default function GenericCadastro({ title, description, endpoint, fieldName, label, icon }: GenericProps) {
+  const [items, setItems] = useState<Item[]>([]);
+  const [loadingList, setLoadingList] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [filter, setFilter] = useState("");
+  const { register, handleSubmit, reset } = useForm<Record<string, string>>();
+
+  const loadItems = useCallback(async () => {
     try {
-      const res = await api.get(`/${endpoint}`);
+      const res = await api.get<Item[]>(`/${endpoint}`);
       setItems(res.data);
-    } catch (error) {
-      console.error(`Erro ao carregar ${title}`);
+    } catch {
+      toast.error(`Não foi possível carregar ${title.toLowerCase()}.`);
+    } finally {
+      setLoadingList(false);
     }
-  };
+  }, [endpoint, title]);
 
-  // 1. CORREÇÃO: Adicionamos 'reset' e 'fieldName' aqui
-  // Isso garante que se você mudar de 'Bancos' para 'Objetivos', o campo 'nome' antigo é apagado
+  // Ao trocar de cadastro (ex.: Bancos → Objetivos), limpa o formulário e recarrega
   useEffect(() => {
     reset();
+    setFilter("");
+    setLoadingList(true);
     loadItems();
-  }, [endpoint, fieldName]);
+  }, [endpoint, fieldName, reset, loadItems]);
 
-  const onSubmit = async (data: any) => {
-    setLoading(true);
+  const onSubmit = async (data: Record<string, string>) => {
+    setSaving(true);
     try {
-      // 2. CORREÇÃO: Criação do payload limpo
-      // Em vez de enviar 'data' (que pode ter lixo), criamos um objeto novo só com o campo necessário
-      const payload = { [fieldName]: data[fieldName] };
-
-      await api.post(`/${endpoint}`, payload);
+      // Envia somente o campo do cadastro
+      await api.post(`/${endpoint}`, { [fieldName]: data[fieldName] });
       reset();
+      toast.success("Registro cadastrado.");
       loadItems();
-    } catch (error) {
-      alert(
-        "Erro ao salvar. Verifique se já não existe um registro com este nome.",
-      );
+    } catch (err) {
+      toast.error("Erro ao salvar.", apiError(err, "Verifique se já não existe um registro com este nome."));
     } finally {
-      setLoading(false);
+      setSaving(false);
     }
   };
 
-  const handleDelete = async (id: number) => {
-    if (!confirm("Tem certeza que deseja excluir?")) return;
+  const handleDelete = async (item: Item) => {
+    const ok = await confirmDialog({
+      title: "Excluir registro?",
+      description: `"${String(item[fieldName] ?? "")}" será removido. Esta ação não pode ser desfeita.`,
+      confirmLabel: "Excluir",
+      tone: "danger",
+    });
+    if (!ok) return;
     try {
-      await api.delete(`/${endpoint}/${id}`);
+      await api.delete(`/${endpoint}/${item.id}`);
+      toast.success("Registro excluído.");
       loadItems();
-    } catch (error) {
-      alert("Erro ao deletar.");
+    } catch (err) {
+      toast.error("Erro ao excluir.", apiError(err, "O registro pode estar em uso."));
     }
   };
 
-  // ... (O resto do return/JSX continua igual ao que você já tem)
+  const visible = filter
+    ? items.filter((i) =>
+        String(i[fieldName] ?? "")
+          .toLowerCase()
+          .includes(filter.toLowerCase()),
+      )
+    : items;
+
   return (
-    <div className="space-y-6 animate-in fade-in">
-      <div className="flex items-center gap-4 mb-6">
-        <div className="bg-blue-600 p-3 rounded-2xl text-white shadow-lg shadow-blue-200">
-          {icon}
-        </div>
-        <h1 className="text-2xl font-black text-slate-900 tracking-tight">
-          {title}
-        </h1>
-      </div>
+    <>
+      <PageHeader eyebrow="Cadastros" title={title} description={description} icon={icon} />
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-        <div className="lg:col-span-1">
-          <form
-            onSubmit={handleSubmit(onSubmit)}
-            className="bg-white p-6 rounded-3xl shadow-sm border border-slate-200 sticky top-6">
-            <h3 className="text-sm font-black text-slate-400 uppercase tracking-widest mb-4">
-              Novo Registro
-            </h3>
-            <div className="space-y-4">
-              <div>
-                <label className="text-xs font-bold text-slate-500 uppercase ml-1">
-                  {label}
-                </label>
-                <input
-                  {...register(fieldName)}
-                  required
-                  className="w-full mt-2 p-4 bg-slate-50 rounded-2xl border border-slate-200 focus:bg-white focus:ring-2 focus:ring-blue-500 transition-all font-medium"
-                  placeholder={`Digite o ${label.toLowerCase()}...`}
-                />
-              </div>
-              <button
-                disabled={loading}
-                className="w-full bg-slate-900 text-white font-bold py-4 rounded-2xl hover:bg-blue-600 transition-all flex justify-center gap-2 shadow-xl">
-                {loading ? (
-                  "Salvando..."
-                ) : (
-                  <>
-                    <Plus size={20} /> Cadastrar
-                  </>
-                )}
-              </button>
-            </div>
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+        <Card className="h-fit lg:sticky lg:top-6">
+          <form onSubmit={handleSubmit(onSubmit)}>
+            <CardHeader title="Novo registro" />
+            <CardBody className="space-y-4">
+              <Field label={label} required>
+                <Input {...register(fieldName)} required placeholder={`Informe ${label.toLowerCase()}`} />
+              </Field>
+              <Button type="submit" loading={saving} icon={<Plus size={16} />} className="w-full">
+                {saving ? "Salvando..." : "Cadastrar"}
+              </Button>
+            </CardBody>
           </form>
-        </div>
+        </Card>
 
-        <div className="lg:col-span-2">
-          <div className="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden">
-            <div className="p-4 border-b border-slate-100 bg-slate-50/50 flex justify-between items-center">
-              <span className="text-xs font-black text-slate-400 uppercase tracking-widest">
-                Registros Encontrados: {items.length}
-              </span>
-            </div>
-            <div className="divide-y divide-slate-100 max-h-[500px] overflow-y-auto">
-              {items.map((item) => (
-                <div
-                  key={item.id}
-                  className="p-4 hover:bg-slate-50 flex justify-between items-center group transition-colors">
-                  <span className="font-bold text-slate-700">
-                    {item[fieldName]}
-                  </span>
-                  <button
-                    onClick={() => handleDelete(item.id)}
-                    className="text-slate-300 hover:text-red-500 hover:bg-red-50 p-2 rounded-xl transition-all opacity-0 group-hover:opacity-100">
-                    <Trash2 size={18} />
-                  </button>
-                </div>
+        <Card className="lg:col-span-2">
+          <CardHeader
+            title="Registros"
+            description={loadingList ? undefined : `${items.length} ${items.length === 1 ? "registro" : "registros"}`}
+            actions={
+              items.length > 6 && (
+                <Input
+                  type="search"
+                  value={filter}
+                  onChange={(e) => setFilter(e.target.value)}
+                  placeholder="Filtrar..."
+                  aria-label={`Filtrar ${title.toLowerCase()}`}
+                  className="h-9 w-48"
+                />
+              )
+            }
+          />
+          {loadingList ? (
+            <LoadingBlock />
+          ) : visible.length === 0 ? (
+            <EmptyState
+              title={filter ? "Nenhum resultado para o filtro." : "Nenhum registro cadastrado."}
+              description={filter ? undefined : "Use o formulário ao lado para adicionar o primeiro."}
+            />
+          ) : (
+            <ul className="max-h-[560px] divide-y divide-ink-100 overflow-y-auto">
+              {visible.map((item) => (
+                <li key={item.id} className="flex items-center justify-between gap-3 px-5 py-3 hover:bg-ink-25 sm:px-6">
+                  <span className="min-w-0 break-words text-[15px] text-ink-900">{String(item[fieldName] ?? "")}</span>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    onClick={() => handleDelete(item)}
+                    aria-label={`Excluir ${String(item[fieldName] ?? "")}`}
+                    className="shrink-0 text-ink-500 hover:bg-red-50 hover:text-red-700">
+                    <Trash2 size={16} />
+                  </Button>
+                </li>
               ))}
-              {items.length === 0 && (
-                <div className="p-8 text-center text-slate-400 flex flex-col items-center gap-2">
-                  <AlertCircle size={32} className="text-slate-200" />
-                  <p>Nenhum registro encontrado.</p>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
+            </ul>
+          )}
+        </Card>
       </div>
-    </div>
+    </>
   );
 }

@@ -1,460 +1,454 @@
-import {
-  Briefcase,
-  Calendar,
-  Car,
-  CheckCircle2,
-  Eye,
-  FileCheck,
-  GraduationCap,
-  Info,
-  Landmark,
-  Loader2,
-  MapPin,
-  Pencil,
-  Plane,
-  Plus,
-  Trash2,
-  Undo2,
-  Users,
-  Wallet,
-  X,
-} from "lucide-react";
-import { useEffect, useState } from "react";
+import { Ban, CheckCircle2, Eye, Landmark, Pencil, Plane, Plus, Undo2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
+import { isReturnValid, ReturnForm, type ReturnValue } from "../../components/ReturnForm";
+import {
+  Alert,
+  Button,
+  Card,
+  DescriptionList,
+  EmptyState,
+  Field,
+  LoadingBlock,
+  Modal,
+  PageHeader,
+  StatusBadge,
+  TBody,
+  TD,
+  TH,
+  THead,
+  TR,
+  Table,
+  Textarea,
+  buttonStyles,
+  toast,
+} from "../../components/ui";
+import { can, isTripAuthorized, SOLICITATION_FLOW, solicitationActions, type StepAction } from "../../lib/permissions";
+import { apiError, cn, formatCPF, formatCurrency, formatDate, formatDateTime, initials, personName } from "../../lib/utils";
 import api from "../../services/api";
 import { useAuthStore } from "../../store/authStore";
+import type { Solicitation, SolicitationDetail } from "../../types";
+import { SolicitationTimeline } from "./SolicitationTimeline";
+
+const TRANSPORT_LABEL: Record<string, string> = { AEREO: "Aéreo", TERRESTRE: "Terrestre", FLUVIAL: "Fluvial" };
+const VEHICLE_LABEL: Record<string, string> = { OFICIAL: "Oficial", PROPRIO: "Próprio", ALUGADO: "Alugado", PUBLICO: "Público" };
+
+const unitValue = (d: SolicitationDetail) => Number(d.valorDiaria) || Number(d.dailyRateType?.valor || 0);
+const totalValue = (s: Solicitation) => (s.details ?? []).reduce((acc, d) => acc + Number(d.qtdDiarias) * unitValue(d), 0);
+
+const EMPTY_RETURN: ReturnValue = { tipoErroIds: [], descricao: "" };
+
+type Mode = "view" | "reject" | "delete";
 
 export default function Solicitations() {
   const { user, activeRole } = useAuthStore();
-  const [solicitacoes, setSolicitacoes] = useState<any[]>([]);
+  const [items, setItems] = useState<Solicitation[]>([]);
   const [loading, setLoading] = useState(true);
-  const [selectedSol, setSelectedSol] = useState<any | null>(null);
-  const [isRejecting, setIsRejecting] = useState(false);
-  const [rejectReason, setRejectReason] = useState("");
+  const [selected, setSelected] = useState<Solicitation | null>(null);
+  const [mode, setMode] = useState<Mode>("view");
+  const [devolucao, setDevolucao] = useState<ReturnValue>(EMPTY_RETURN);
+  const [deleteReason, setDeleteReason] = useState("");
   const [processing, setProcessing] = useState(false);
+  const [onlyMine, setOnlyMine] = useState(false);
+  const [showDeleted, setShowDeleted] = useState(false);
 
-  const loadData = async () => {
+  const load = useCallback(async () => {
     try {
-      const response = await api.get("/solicitacoes");
-      setSolicitacoes(response.data);
+      setItems((await api.get<Solicitation[]>("/solicitacoes")).data);
     } catch (error) {
-      console.error("Erro ao carregar solicitações", error);
+      toast.error("Erro ao carregar solicitações.", apiError(error, "Tente novamente em instantes."));
     } finally {
       setLoading(false);
     }
-  };
-
-  useEffect(() => {
-    loadData();
   }, []);
 
-  const handleDelete = async (id: number) => {
-    if (confirm("Deseja realmente excluir esta solicitação?")) {
-      try {
-        await api.delete(`/solicitacoes/${id}`);
-        loadData();
-      } catch (error: any) {
-        alert(error.response?.data?.error || "Erro ao excluir.");
-      }
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const actionsFor = useCallback((s: Solicitation) => solicitationActions(s, user, activeRole), [user, activeRole]);
+  const needsMe = useCallback(
+    (s: Solicitation) => actionsFor(s).length > 0 || (s.status === "PENDENTE_CORRECAO" && can.editSolicitation(s, user, activeRole)),
+    [actionsFor, user, activeRole],
+  );
+
+  const base = useMemo(() => items.filter((s) => showDeleted || s.status !== "EXCLUIDA"), [items, showDeleted]);
+  const actionable = useMemo(() => base.filter(needsMe), [base, needsMe]);
+  const visible = onlyMine ? actionable : base;
+
+  const open = (s: Solicitation) => {
+    setSelected(s);
+    setMode("view");
+    setDevolucao(EMPTY_RETURN);
+    setDeleteReason("");
+  };
+  const close = () => setSelected(null);
+
+  const decide = async (step: StepAction) => {
+    if (!selected) return;
+    if (step.action === "REJECT" && mode !== "reject") return setMode("reject");
+    if (step.action === "REJECT" && !isReturnValid(devolucao)) {
+      return toast.error("Marque ao menos um tipo de erro e descreva o problema (mín. 5 caracteres).");
     }
-  };
-
-  // Ações disponíveis para o usuário conforme seus perfis e o status atual (Regra 3)
-  const getAvailableActions = (sol: any) => {
-    const roles = user?.roles ?? [];
-    if (roles.includes("DIRECAO") && sol.status === "AGUARDANDO_DIRECAO") return ["APPROVE", "REJECT"];
-    if (roles.includes("FINANCEIRO") && sol.status === "AGUARDANDO_FINANCEIRO") return ["APPROVE", "REJECT"];
-    if (roles.includes("FADEX") && sol.status === "APROVADO_PARA_PAGAMENTO") return ["PAY"];
-    return [];
-  };
-
-  const canDelete = (sol: any) =>
-    !["APROVADO_PARA_PAGAMENTO", "PAGO"].includes(sol.status) &&
-    (user?.roles.includes("ADMIN") || sol.requesterId === user?.id);
-
-  // Quem criou pode corrigir e reenviar uma solicitação devolvida
-  const canResubmit = (sol: any) =>
-    sol.status === "PENDENTE_CORRECAO" &&
-    (sol.requesterId === user?.id || user?.roles.includes("ADMIN"));
-
-  const closeModal = () => {
-    setSelectedSol(null);
-    setIsRejecting(false);
-    setRejectReason("");
-  };
-
-  const handleStatusUpdate = async (id: number, action: "APPROVE" | "REJECT" | "PAY") => {
-    if (action === "REJECT" && !rejectReason.trim()) {
-      setIsRejecting(true);
-      return;
-    }
-
     setProcessing(true);
     try {
-      // O backend valida o perfil pelo token; o perfil ativo só indica a preferência
-      await api.patch(`/solicitacoes/${id}/status`, {
-        action,
-        reason: action === "REJECT" ? rejectReason.trim() : undefined,
-        role: activeRole || undefined,
+      await api.patch(`/solicitacoes/${selected.id}/status`, {
+        action: step.action,
+        ...(step.action === "REJECT" && { reason: devolucao.descricao.trim(), tipoErroIds: devolucao.tipoErroIds }),
       });
-
-      const messages = {
-        APPROVE: "Solicitação aprovada!",
-        REJECT: "Solicitação devolvida para correção.",
-        PAY: "Pagamento registrado!",
-      };
-      alert(messages[action]);
-      closeModal();
-      loadData();
-    } catch (error: any) {
-      alert(error.response?.data?.error || "Erro ao processar ação.");
+      toast.success(step.done, `Solicitação #${selected.id}`);
+      close();
+      load();
+    } catch (error) {
+      toast.error("Não foi possível concluir a ação.", apiError(error, "Erro ao processar."));
     } finally {
       setProcessing(false);
     }
   };
 
-  const getStatusBadge = (status: string) => {
-    const badges: any = {
-      RASCUNHO: "bg-slate-100 text-slate-600",
-      AGUARDANDO_DIRECAO:
-        "bg-yellow-100 text-yellow-700 border border-yellow-200",
-      AGUARDANDO_FINANCEIRO:
-        "bg-orange-100 text-orange-700 border border-orange-200",
-      PENDENTE_CORRECAO: "bg-red-100 text-red-700 border border-red-200",
-      APROVADO_PARA_PAGAMENTO:
-        "bg-emerald-100 text-emerald-700 border border-emerald-200",
-      PAGO: "bg-blue-100 text-blue-700 border border-blue-200",
-    };
-    return badges[status] || "bg-slate-100 text-slate-600";
+  const remove = async () => {
+    if (!selected) return;
+    if (mode !== "delete") return setMode("delete");
+    if (deleteReason.trim().length < 5) return toast.error("Informe o motivo da exclusão (mín. 5 caracteres).");
+    setProcessing(true);
+    try {
+      await api.delete(`/solicitacoes/${selected.id}`, { data: { motivo: deleteReason.trim() } });
+      toast.success("Solicitação excluída.", "O registro e o histórico foram preservados.");
+      close();
+      load();
+    } catch (error) {
+      toast.error("Não foi possível excluir.", apiError(error, "Erro ao excluir."));
+    } finally {
+      setProcessing(false);
+    }
   };
 
+  const actions = selected ? actionsFor(selected) : [];
+  const first = selected?.details?.[0];
+  const stage = selected ? SOLICITATION_FLOW[selected.status]?.stage : undefined;
+  const canEdit = !!selected && can.editSolicitation(selected, user, activeRole);
+  const canDelete = !!selected && can.deleteSolicitation(selected, user, activeRole);
+
   return (
-    <div className="space-y-6 animate-in fade-in">
-      {/* HEADER */}
-      <div className="flex flex-col md:flex-row justify-between md:items-center gap-4 mb-8">
-        <div className="flex items-center gap-4">
-          <div className="bg-blue-600 p-3 rounded-2xl text-white shadow-lg">
-            <Plane size={28} />
-          </div>
-          <div>
-            <h1 className="text-2xl font-black text-slate-900">
-              Solicitações de Viagem
-            </h1>
-            <p className="text-sm text-slate-500 font-medium">
-              Gestão de diárias e missões institucionais.
-            </p>
-          </div>
-        </div>
-        {user?.isSolicitant && (
-          <Link
-            to="/app/solicitacoes/nova"
-            className="bg-slate-900 text-white font-bold py-3 px-6 rounded-xl hover:bg-blue-600 transition-all flex items-center gap-2 shadow-xl">
-            <Plus size={18} /> Nova Viagem
-          </Link>
-        )}
-      </div>
+    <>
+      <PageHeader
+        eyebrow="Movimentações"
+        title="Solicitações de viagem"
+        description={
+          activeRole === "COORDENACAO"
+            ? "Solicitações de diárias do seu curso."
+            : "Diárias e passagens das missões institucionais."
+        }
+        icon={<Plane size={22} />}
+        actions={
+          can.createSolicitation(user, activeRole) && (
+            <Link to="/app/solicitacoes/nova" className={buttonStyles()}>
+              <Plus size={16} aria-hidden /> Nova solicitação
+            </Link>
+          )
+        }
+      />
 
-      {/* TABELA */}
-      <div className="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden">
-        {loading ? (
-          <div className="p-20 flex flex-col items-center justify-center text-slate-400">
-            <Loader2 className="animate-spin mb-2" size={32} />
-            <p className="text-sm font-bold uppercase tracking-widest">
-              Carregando...
-            </p>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="bg-slate-50 text-slate-500 uppercase font-black text-[10px] tracking-widest border-b border-slate-100">
-                <tr>
-                  <th className="p-5">ID</th>
-                  <th className="p-5">Período</th>
-                  <th className="p-5">Projeto / TED</th>
-                  <th className="p-5">Rota</th>
-                  <th className="p-5">Status</th>
-                  <th className="p-5 text-center">Ações</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {solicitacoes.map((sol) => (
-                  <tr
-                    key={sol.id}
-                    className="hover:bg-slate-50/50 transition-colors">
-                    <td className="p-5 font-black text-slate-300">#{sol.id}</td>
-                    <td className="p-5 font-bold">
-                      {new Date(sol.dataIda).toLocaleDateString("pt-BR")}
-                    </td>
-                    <td className="p-5">
-                      <p className="font-bold text-slate-700">
-                        {sol.details?.[0]?.project?.nomeDoProjeto || "N/A"}
-                      </p>
-                      <p className="text-[10px] text-blue-600 font-black uppercase">
-                        TED: {sol.details?.[0]?.project?.numTed}
-                      </p>
-                    </td>
-                    <td className="p-5 font-bold">
-                      {sol.origem} → {sol.destino}
-                    </td>
-                    <td className="p-5">
-                      <span
-                        className={`px-3 py-1 rounded-lg text-[10px] font-black uppercase ${getStatusBadge(sol.status)}`}>
-                        {sol.status?.replace(/_/g, " ")}
-                      </span>
-                    </td>
-                    <td className="p-5">
-                      <div className="flex justify-center gap-2">
-                      <button
-                        onClick={() => setSelectedSol(sol)}
-                        className="p-2 text-blue-600 hover:bg-blue-50 rounded-lg transition-all">
-                        <Eye size={18} />
-                      </button>
-                      {canDelete(sol) && (
-                        <button
-                          onClick={() => handleDelete(sol.id)}
-                          className="p-2 text-red-400 hover:bg-red-50 rounded-lg transition-all">
-                          <Trash2 size={18} />
-                        </button>
-                      )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-
-      {/* MODAL DE DETALHES COMPLETO */}
-      {selectedSol && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white w-full max-w-4xl max-h-[90vh] overflow-y-auto rounded-[2.5rem] shadow-2xl animate-in zoom-in-95 duration-200">
-            <div className="p-8 border-b border-slate-100 flex justify-between items-center sticky top-0 bg-white z-10">
-              <div className="flex items-center gap-3">
-                <div className="bg-blue-100 text-blue-600 p-2 rounded-xl">
-                  <Info size={24} />
-                </div>
-                <h2 className="text-xl font-black text-slate-900">
-                  Solicitação #{selectedSol.id}
-                </h2>
-              </div>
+      <Card>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-ink-100 px-5 py-3 sm:px-6">
+          <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filtro">
+            {[
+              { key: false, label: "Todas", count: base.length },
+              { key: true, label: "Requer minha ação", count: actionable.length },
+            ].map((f) => (
               <button
-                onClick={closeModal}
-                className="p-2 hover:bg-slate-100 rounded-full text-slate-400">
-                <X />
+                key={String(f.key)}
+                type="button"
+                aria-pressed={onlyMine === f.key}
+                onClick={() => setOnlyMine(f.key)}
+                className={cn(
+                  "inline-flex h-8 items-center gap-2 rounded-full px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500",
+                  onlyMine === f.key ? "bg-brand-700 text-white" : "text-ink-700 hover:bg-ink-100",
+                )}>
+                {f.label}
+                <span className={cn("tabular rounded-full px-1.5 text-xs", onlyMine === f.key ? "bg-white/20" : "bg-ink-100 text-ink-600")}>
+                  {f.count}
+                </span>
               </button>
-            </div>
+            ))}
+          </div>
+          <label className="inline-flex items-center gap-2 text-sm text-ink-600">
+            <input
+              type="checkbox"
+              checked={showDeleted}
+              onChange={(e) => setShowDeleted(e.target.checked)}
+              className="h-4 w-4 rounded border-ink-300 text-brand-700 focus:ring-brand-500"
+            />
+            Mostrar excluídas
+          </label>
+        </div>
 
-            <div className="p-8 space-y-8">
-              {selectedSol.status === "PENDENTE_CORRECAO" && selectedSol.observacaoDevolucao && (
-                <div className="bg-red-50 border border-red-200 text-red-700 p-4 rounded-2xl text-sm">
-                  <p className="font-black uppercase text-[10px] tracking-widest mb-1">
-                    Motivo da devolução
+        {loading ? (
+          <LoadingBlock />
+        ) : visible.length === 0 ? (
+          <EmptyState
+            icon={<Plane size={22} />}
+            title={onlyMine ? "Nada aguardando você." : "Nenhuma solicitação encontrada."}
+            description={onlyMine ? "Todas as solicitações na sua etapa já foram tratadas." : undefined}
+          />
+        ) : (
+          <>
+            <ul className="divide-y divide-ink-100 md:hidden">
+              {visible.map((s) => (
+                <li key={s.id} className="px-5 py-4">
+                  <div className="mb-1.5 flex items-center justify-between gap-3">
+                    <span className="tabular text-sm font-semibold text-ink-500">#{s.id}</span>
+                    <StatusBadge status={s.status} />
+                  </div>
+                  <p className="font-medium text-ink-900">
+                    {s.origem} <span className="text-ink-400">→</span> {s.destino}
                   </p>
-                  {selectedSol.observacaoDevolucao}
-                </div>
-              )}
+                  <p className="tabular mt-0.5 text-sm text-ink-600">
+                    {formatDate(s.dataIda)} – {formatDate(s.dataVolta)}
+                  </p>
+                  {s.course && <p className="mt-0.5 text-xs text-ink-500">{s.course.nome}</p>}
+                  <Button
+                    className="mt-3"
+                    variant={needsMe(s) ? "primary" : "outline"}
+                    size="sm"
+                    onClick={() => open(s)}
+                    icon={<Eye size={15} />}>
+                    {needsMe(s) ? "Analisar" : "Detalhes"}
+                  </Button>
+                </li>
+              ))}
+            </ul>
+            <Table className="hidden md:table">
+              <THead>
+                <tr>
+                  <TH>Nº</TH>
+                  <TH>Período</TH>
+                  <TH>Rota</TH>
+                  <TH>Curso / projeto</TH>
+                  <TH>Status</TH>
+                  <TH className="text-right">
+                    <span className="sr-only">Ações</span>
+                  </TH>
+                </tr>
+              </THead>
+              <TBody>
+                {visible.map((s) => (
+                  <TR key={s.id}>
+                    <TD className="tabular font-semibold text-ink-500">#{s.id}</TD>
+                    <TD className="tabular whitespace-nowrap">
+                      {formatDate(s.dataIda)}
+                      <span className="text-ink-400"> – </span>
+                      {formatDate(s.dataVolta)}
+                    </TD>
+                    <TD className="min-w-[180px] font-medium text-ink-900">
+                      {s.origem} <span className="text-ink-400">→</span> {s.destino}
+                    </TD>
+                    <TD className="max-w-[220px]">
+                      <p className="truncate text-ink-900">{s.course?.nome ?? "—"}</p>
+                      <p className="truncate text-xs text-ink-500">{s.details?.[0]?.project?.nomeDoProjeto}</p>
+                    </TD>
+                    <TD>
+                      <StatusBadge status={s.status} />
+                    </TD>
+                    <TD className="text-right">
+                      <Button variant={needsMe(s) ? "outline" : "ghost"} size="sm" onClick={() => open(s)} icon={<Eye size={15} />}>
+                        {needsMe(s) ? "Analisar" : "Detalhes"}
+                      </Button>
+                    </TD>
+                  </TR>
+                ))}
+              </TBody>
+            </Table>
+          </>
+        )}
+      </Card>
 
-              {canResubmit(selectedSol) && (
-                <Link
-                  to={`/app/solicitacoes/${selectedSol.id}/editar`}
-                  className="w-full bg-slate-900 text-white font-bold py-3 rounded-xl hover:bg-blue-600 transition-all flex items-center justify-center gap-2">
-                  <Pencil size={18} /> Corrigir e reenviar
+      <Modal
+        open={!!selected}
+        onClose={close}
+        dismissible={!processing}
+        size="xl"
+        title={selected ? `Solicitação #${selected.id}` : ""}
+        description={
+          selected && (
+            <span className="inline-flex flex-wrap items-center gap-2">
+              <StatusBadge status={selected.status} />
+              {stage && <span>Etapa: {stage}</span>}
+              {selected.createdAt && <span>· Criada em {formatDateTime(selected.createdAt)}</span>}
+            </span>
+          )
+        }
+        footer={
+          selected &&
+          (actions.length > 0 || canEdit || canDelete) && (
+            <>
+              {mode !== "view" && (
+                <Button variant="ghost" disabled={processing} onClick={() => setMode("view")}>
+                  Voltar
+                </Button>
+              )}
+              {canDelete && mode !== "reject" && (
+                <Button
+                  variant={mode === "delete" ? "danger" : "danger-soft"}
+                  loading={processing && mode === "delete"}
+                  disabled={processing}
+                  onClick={remove}
+                  icon={<Ban size={16} />}>
+                  {mode === "delete" ? "Confirmar exclusão" : "Excluir"}
+                </Button>
+              )}
+              {canEdit && mode === "view" && (
+                <Link to={`/app/solicitacoes/${selected.id}/editar`} className={buttonStyles()}>
+                  <Pencil size={16} aria-hidden /> {selected.status === "PENDENTE_CORRECAO" ? "Corrigir" : "Alterar"}
                 </Link>
               )}
+              {mode !== "delete" &&
+                actions
+                  .filter((a) => mode !== "reject" || a.action === "REJECT")
+                  .map((a) => (
+                    <Button
+                      key={a.action}
+                      variant={a.action === "REJECT" && mode === "reject" ? "danger" : a.variant}
+                      loading={processing}
+                      disabled={processing}
+                      onClick={() => decide(a)}
+                      icon={a.action === "REJECT" ? <Undo2 size={16} /> : <CheckCircle2 size={16} />}>
+                      {a.action === "REJECT" && mode === "reject" ? "Confirmar devolução" : a.label}
+                    </Button>
+                  ))}
+            </>
+          )
+        }>
+        {selected && (
+          <div className="space-y-7">
+            {selected.status === "PENDENTE_CORRECAO" && selected.observacaoDevolucao && (
+              <Alert tone="danger" title="Motivo da devolução">
+                {selected.observacaoDevolucao}
+              </Alert>
+            )}
 
-              {/* 1. LOGÍSTICA E ROTA */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-                <div className="space-y-4">
-                  <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-widest">
-                    Logística e Rota
-                  </h4>
-                  <div className="bg-slate-50 p-5 rounded-2xl space-y-3">
-                    <p className="text-sm font-bold flex items-center gap-2">
-                      <MapPin size={16} className="text-blue-500" />{" "}
-                      {selectedSol.origem} → {selectedSol.destino}
-                    </p>
-                    <p className="text-sm font-bold flex items-center gap-2">
-                      <Calendar size={16} className="text-blue-500" />
-                      {new Date(selectedSol.dataIda).toLocaleDateString("pt-BR")} -{" "}
-                      {new Date(selectedSol.dataVolta).toLocaleDateString("pt-BR")}
-                    </p>
-                    <p className="text-sm font-bold flex items-center gap-2">
-                      <Car size={16} className="text-blue-500" />
-                      {selectedSol.details?.[0]?.meioTransporte}{" "}
-                      {selectedSol.details?.[0]?.tipoVeiculo
-                        ? `(${selectedSol.details[0].tipoVeiculo})`
-                        : ""}
-                    </p>
-                    {selectedSol.details?.[0]?.condutor && (
-                      <p className="text-xs font-mono bg-blue-100 text-blue-700 px-3 py-2 rounded-xl">
-                        Condutor: {selectedSol.details[0].condutor} | Placa:{" "}
-                        {selectedSol.details[0].placaVeiculo}
-                      </p>
-                    )}
-                  </div>
-                </div>
+            {mode === "reject" && <ReturnForm alvo="SOLICITACAO" value={devolucao} onChange={setDevolucao} />}
 
-                {/* 2. FINANCEIRO E PROJETO */}
-                <div className="space-y-4">
-                  <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-widest">
-                    Financeiro e Orçamento
-                  </h4>
-                  <div className="bg-slate-50 p-5 rounded-2xl space-y-3">
-                    <p className="text-sm font-bold flex items-center gap-2">
-                      <Briefcase size={16} className="text-emerald-500" />{" "}
-                      {selectedSol.details?.[0]?.project?.nomeDoProjeto}
-                    </p>
-                    <p className="text-xs font-black text-emerald-600 uppercase ml-6">
-                      TED: {selectedSol.details?.[0]?.project?.numTed}
-                    </p>
-                    <p className="text-sm font-bold flex items-center gap-2">
-                      <GraduationCap size={16} className="text-purple-500" />{" "}
-                      {selectedSol.requester?.course?.nome ||
-                        "Departamento Geral"}
-                    </p>
-                    <p className="text-sm font-bold flex items-center gap-2">
-                      <Wallet size={16} className="text-orange-500" /> Valor
-                      Total Estimado: R${" "}
-                      {selectedSol.details
-                        ?.reduce(
-                          (acc: number, d: any) =>
-                            acc +
-                            Number(d.qtdDiarias) *
-                              Number(d.dailyRateType?.valor || 0),
-                          0,
-                        )
-                        .toFixed(2)}
-                    </p>
-                  </div>
-                </div>
+            {mode === "delete" && (
+              <Field
+                label="Motivo da exclusão"
+                required
+                hint="A solicitação fica marcada como excluída, com o histórico preservado. Os relatórios são arquivados.">
+                <Textarea value={deleteReason} onChange={(e) => setDeleteReason(e.target.value)} rows={3} autoFocus />
+              </Field>
+            )}
+
+            <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
+              <section>
+                <h3 className="eyebrow mb-3">Logística e rota</h3>
+                <DescriptionList
+                  className="sm:grid-cols-1"
+                  items={[
+                    { label: "Rota (polos)", value: `${selected.origem} → ${selected.destino}` },
+                    {
+                      label: "Período total",
+                      value: `${formatDateTime(selected.dataIda)} até ${formatDateTime(selected.dataVolta)}`,
+                    },
+                    {
+                      label: "Transporte",
+                      value: first?.meioTransporte
+                        ? `${TRANSPORT_LABEL[first.meioTransporte] ?? first.meioTransporte}${
+                            first.tipoVeiculo ? ` · veículo ${VEHICLE_LABEL[first.tipoVeiculo] ?? first.tipoVeiculo}` : ""
+                          }${first.tipoViagem ? ` · ${first.tipoViagem === "NACIONAL" ? "Nacional" : "Internacional"}` : ""}`
+                        : "—",
+                    },
+                    ...(first?.condutor ? [{ label: "Condutor / placa", value: `${first.condutor} · ${first.placaVeiculo || "—"}` }] : []),
+                    ...(first?.bilhete ? [{ label: "Bilhete", value: first.bilhete }] : []),
+                  ]}
+                />
+              </section>
+              <section>
+                <h3 className="eyebrow mb-3">Financeiro e orçamento</h3>
+                <DescriptionList
+                  className="sm:grid-cols-1"
+                  items={[
+                    { label: "Curso", value: selected.course?.nome ?? "—" },
+                    {
+                      label: "Projeto",
+                      value: (
+                        <>
+                          {first?.project?.nomeDoProjeto || "—"}
+                          {first?.project?.numTed && <span className="tabular ml-2 text-ink-500">TED {first.project.numTed}</span>}
+                        </>
+                      ),
+                    },
+                    {
+                      label: "Valor total estimado",
+                      value: <span className="tabular font-display text-lg font-semibold text-ink-950">{formatCurrency(totalValue(selected))}</span>,
+                    },
+                  ]}
+                />
+              </section>
+            </div>
+
+            <section>
+              <h3 className="eyebrow mb-3">Objetivo e justificativa</h3>
+              <div className="rounded-lg border border-ink-200 bg-ink-25 p-4">
+                <p className="text-sm font-semibold text-ink-900">{first?.objective?.objetivo || "—"}</p>
+                <p className="mt-1.5 whitespace-pre-wrap text-[15px] leading-relaxed text-ink-700">{selected.motivoSolicitacao}</p>
               </div>
+            </section>
 
-              {/* 3. JUSTIFICATIVA */}
-              <div className="space-y-2">
-                <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-widest">
-                  Objetivo e Justificativa
-                </h4>
-                <div className="bg-slate-50 p-5 rounded-2xl">
-                  <p className="text-xs font-black text-blue-600 uppercase mb-2">
-                    Objetivo: {selectedSol.details?.[0]?.objective?.objetivo}
-                  </p>
-                  <p className="text-sm text-slate-600 leading-relaxed italic">
-                    "{selectedSol.motivoSolicitacao}"
-                  </p>
-                </div>
-              </div>
-
-              {/* 4. AGENTES (VIAJANTES) E DADOS BANCÁRIOS */}
-              <div className="space-y-4">
-                <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-widest flex items-center gap-2">
-                  <Users size={14} /> Agentes e Pagamentos
-                </h4>
-                <div className="grid grid-cols-1 gap-4">
-                  {selectedSol.details?.map((det: any) => (
-                    <div
-                      key={det.id}
-                      className="border border-slate-100 p-5 rounded-3xl flex flex-col md:flex-row justify-between gap-4 shadow-sm hover:border-blue-200 transition-colors">
-                      <div className="flex items-center gap-4">
-                        <div className="bg-slate-100 h-12 w-12 rounded-full flex items-center justify-center text-slate-400 font-bold text-xl uppercase">
-                          {det.agent?.nomeSocial?.[0] ||
-                            det.agent?.firstName?.[0]}
-                        </div>
-                        <div>
-                          <p className="text-base font-black text-slate-800">
-                            {det.agent?.nomeSocial ||
-                              `${det.agent?.firstName} ${det.agent?.lastName}`}
+            <section>
+              <h3 className="eyebrow mb-3">Agentes ({selected.details?.length ?? 0})</h3>
+              <ul className="divide-y divide-ink-100 rounded-lg border border-ink-200">
+                {selected.details?.map((d) => (
+                  <li key={d.id} className="flex flex-col gap-3 p-4 md:flex-row md:items-center md:justify-between">
+                    <div className="flex items-center gap-3">
+                      <span aria-hidden className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-brand-50 text-sm font-bold text-brand-800">
+                        {initials(personName(d.agent))}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="font-semibold text-ink-900">
+                          {personName(d.agent)}
+                          {d.agent?.cargo && <span className="ml-2 text-xs font-normal text-ink-500">{d.agent.cargo.nome}</span>}
+                        </p>
+                        {d.dataIda && d.dataVolta && (
+                          <p className="tabular text-xs text-ink-700">
+                            {formatDateTime(d.dataIda)} → {formatDateTime(d.dataVolta)}
                           </p>
-                          <p className="text-xs font-bold text-slate-400 uppercase tracking-tighter">
-                            CPF: {det.agent?.cpf} | {det.dailyRateType?.nome} (
-                            {det.qtdDiarias} diárias)
-                          </p>
-                        </div>
-                      </div>
-                      <div className="bg-slate-50 p-3 rounded-2xl flex items-center gap-4">
-                        <div className="text-slate-400">
-                          <Landmark size={20} />
-                        </div>
-                        <div className="text-[10px] font-bold">
-                          <p className="text-slate-400 uppercase">
-                            Dados Bancários
-                          </p>
-                          <p className="text-slate-700">
-                            Banco: {det.agent?.banco?.nome || "N/A"}
-                          </p>
-                          <p className="text-slate-700">
-                            Ag: {det.agent?.agencia} | CC: {det.agent?.conta}
-                          </p>
-                        </div>
+                        )}
+                        <p className="tabular text-xs text-ink-500">
+                          {d.agent?.cpf && <>CPF {formatCPF(d.agent.cpf)} · </>}
+                          {d.dailyRateType?.nome ?? "—"} · {Number(d.qtdDiarias).toLocaleString("pt-BR")} diária(s) ·{" "}
+                          {formatCurrency(Number(d.qtdDiarias) * unitValue(d))}
+                        </p>
                       </div>
                     </div>
-                  ))}
-                </div>
-              </div>
+                    <div className="flex items-center gap-3">
+                      {/* Relatório só existe para o agente depois do aval final do Financeiro */}
+                      {d.report && isTripAuthorized(selected.status) && <StatusBadge kind="report" status={d.report.status} />}
+                      {d.agent && "conta" in d.agent && (
+                        <div className="flex items-start gap-2.5 rounded-md bg-ink-50 px-3 py-2 text-xs text-ink-700">
+                          <Landmark size={15} className="mt-0.5 shrink-0 text-ink-500" aria-hidden />
+                          <div className="tabular">
+                            <p className="font-medium text-ink-900">{d.agent.banco?.nome || "Banco não informado"}</p>
+                            <p>
+                              Ag. {d.agent.agencia || "—"} · CC {d.agent.conta || "—"}
+                            </p>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </section>
 
-              {/* 5. RELATÓRIO DE VIAGEM */}
-              {selectedSol.details?.[0]?.report && (
-                <div className="pt-4">
-                  <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-widest flex items-center gap-2 mb-4">
-                    <FileCheck size={14} /> Status da Prestação de Contas
-                  </h4>
-                  <div className="bg-blue-50 border border-blue-100 p-4 rounded-2xl flex justify-between items-center">
-                    <span className="text-sm font-bold text-blue-800 uppercase">
-                      Relatório de Viagem
-                    </span>
-                    <span className="bg-blue-600 text-white text-[10px] font-black px-3 py-1 rounded-lg uppercase">
-                      {selectedSol.details[0].report.status}
-                    </span>
-                  </div>
-                </div>
-              )}
-
-              {/* 6. AÇÕES DO FLUXO DE APROVAÇÃO */}
-              {getAvailableActions(selectedSol).length > 0 && (
-                <div className="pt-6 border-t border-slate-100 space-y-4">
-                  {isRejecting && (
-                    <textarea
-                      value={rejectReason}
-                      onChange={(e) => setRejectReason(e.target.value)}
-                      placeholder="Descreva o motivo da devolução..."
-                      rows={3}
-                      autoFocus
-                      className="w-full p-4 bg-slate-50 border border-slate-200 rounded-2xl text-sm outline-none focus:ring-2 focus:ring-red-400"
-                    />
-                  )}
-                  <div className="flex flex-col md:flex-row justify-end gap-3">
-                    {getAvailableActions(selectedSol).includes("REJECT") && (
-                      <button
-                        disabled={processing}
-                        onClick={() => handleStatusUpdate(selectedSol.id, "REJECT")}
-                        className="px-6 py-3 rounded-xl font-bold text-red-600 bg-red-50 hover:bg-red-100 flex items-center justify-center gap-2 disabled:opacity-50">
-                        <Undo2 size={18} /> {isRejecting ? "Confirmar devolução" : "Devolver para correção"}
-                      </button>
-                    )}
-                    {getAvailableActions(selectedSol).includes("APPROVE") && !isRejecting && (
-                      <button
-                        disabled={processing}
-                        onClick={() => handleStatusUpdate(selectedSol.id, "APPROVE")}
-                        className="px-6 py-3 rounded-xl font-bold text-white bg-emerald-600 hover:bg-emerald-700 flex items-center justify-center gap-2 disabled:opacity-50">
-                        <CheckCircle2 size={18} /> Aprovar
-                      </button>
-                    )}
-                    {getAvailableActions(selectedSol).includes("PAY") && (
-                      <button
-                        disabled={processing}
-                        onClick={() => handleStatusUpdate(selectedSol.id, "PAY")}
-                        className="px-6 py-3 rounded-xl font-bold text-white bg-blue-600 hover:bg-blue-700 flex items-center justify-center gap-2 disabled:opacity-50">
-                        <Wallet size={18} /> Registrar pagamento
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
+            {!!selected.history?.length && (
+              <section>
+                <h3 className="eyebrow mb-3">Histórico</h3>
+                <SolicitationTimeline history={selected.history} />
+              </section>
+            )}
           </div>
-        </div>
-      )}
-    </div>
+        )}
+      </Modal>
+    </>
   );
 }

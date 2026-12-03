@@ -1,7 +1,17 @@
 # Challenger — Sistema de Diárias e Passagens (CEAD/UFPI)
 
-Gestão de solicitações de diárias e passagens, com fluxo de aprovação
-(Solicitante → Direção → Financeiro → FADEX) e prestação de contas por relatório de viagem.
+Gestão de solicitações de diárias e passagens do CEAD/UFPI.
+
+Todo usuário é **Agente**; Coordenação, Direção, Financeiro, FADEX e Admin são perfis que ele
+ativa trocando de perfil (só as funções do perfil ativo ficam disponíveis).
+
+- **Solicitação:** Coordenação lança → Direção dá o aval (ou devolve) → Financeiro dá o aval final
+  (ciclo de correções com a Coordenação) → relatórios liberados aos agentes.
+- **Prestação de contas:** Agente envia → Coordenação confere → FADEX confere → o Ok da FADEX
+  desconta o valor do projeto.
+- **Devoluções** são classificadas por tipo de erro e alimentam os indicadores e a página de erros frequentes.
+
+As regras de cada perfil (o que faz e o que vê) estão em `back/src/lib/permissions.ts`.
 
 | Pasta | Conteúdo |
 |---|---|

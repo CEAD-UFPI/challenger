@@ -7,10 +7,13 @@ const prisma = new PrismaClient();
 async function main() {
   // Senha inicial do admin. Em produção, defina SEED_ADMIN_PASSWORD e troque após o 1º acesso.
   const adminPassword = process.env.SEED_ADMIN_PASSWORD || "123456";
+  if (!process.env.SEED_ADMIN_PASSWORD && process.env.NODE_ENV === "production") {
+    throw new Error("Defina SEED_ADMIN_PASSWORD para executar o seed em produção.");
+  }
   if (!process.env.SEED_ADMIN_PASSWORD) {
     console.warn("⚠️  SEED_ADMIN_PASSWORD não definida: usando a senha padrão 123456.");
   }
-  const passwordHash = await bcrypt.hash(adminPassword, 10);
+  const passwordHash = await bcrypt.hash(adminPassword, 12);
   // Dados de demonstração (professor de exemplo) só com SEED_DEMO=true
   const withDemo = process.env.SEED_DEMO === "true";
 
@@ -71,14 +74,26 @@ async function main() {
       nomeDoProjeto: "PESQUISA DE CAMPO NORDESTE",
       numTed: "TED-001/2024",
       dtInicial: new Date("2024-01-01"),
-      dtFinal: new Date("2024-12-31"),
+      dtFinal: new Date("2035-12-31"),
       contaCorrente: "12345-6",
       saldo: 50000.0,
       courseId: cursoHistoria.id,
     },
   });
 
-  // 7. USUÁRIOS
+  // 7. CARGOS — Tutor só viaja pelo próprio curso; Professor, por qualquer curso
+  const tutor = await prisma.cargo.upsert({
+    where: { nome: "TUTOR" },
+    update: {},
+    create: { nome: "TUTOR", qualquerCurso: false },
+  });
+  await prisma.cargo.upsert({
+    where: { nome: "PROFESSOR" },
+    update: {},
+    create: { nome: "PROFESSOR", qualquerCurso: true },
+  });
+
+  // 8. USUÁRIOS
   // Admin
   await prisma.user.upsert({
     where: { email: "admin@ufpi.edu.br" },
@@ -115,6 +130,7 @@ async function main() {
       cpf: "11122233344",
       bankId: bb.id,
       courseId: cursoHistoria.id,
+      cargoId: tutor.id,
       genero: Gender.MASCULINO,
     },
   });

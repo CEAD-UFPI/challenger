@@ -1,39 +1,20 @@
-import { Prisma } from "@prisma/client";
 import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../lib/prisma";
-import { AuthUser, hasAnyRole, requireRoles } from "../middlewares/auth";
-import {
-  createSolicitationSchema,
-  SolicitationService,
-  solicitationInclude,
-} from "../services/solicitationService";
+import { solicitationScope } from "../lib/permissions";
+import { createSolicitationSchema, SolicitationService, solicitationInclude } from "../services/solicitationService";
+import { tipoErroIdsSchema } from "../services/errorTypes";
 import { AppError } from "../utils/AppError";
 import { parseId } from "../utils/params";
 
 export const solicitationsRouter = Router();
 
-// Escopo de visualização:
-// - ADMIN/FINANCEIRO/DIRECAO/FADEX: todas
-// - Solicitante/Coordenação: as do seu curso + as suas
-// - Agente: apenas as que criou ou em que viaja
-export const solicitationScope = (user: AuthUser): Prisma.SolicitationWhereInput => {
-  if (hasAnyRole(user, ["ADMIN", "FINANCEIRO", "DIRECAO", "FADEX"])) return {};
-
-  const own: Prisma.SolicitationWhereInput[] = [
-    { requesterId: user.id },
-    { details: { some: { agentId: user.id } } },
-  ];
-  if ((user.isSolicitant || hasAnyRole(user, ["COORDENACAO"])) && user.courseId) {
-    own.push({ requester: { courseId: user.courseId } });
-  }
-  return { OR: own };
-};
+// Visões e ações por perfil ativo: ver lib/permissions.ts
 
 solicitationsRouter.get("/solicitacoes", async (req, res) => {
   const items = await prisma.solicitation.findMany({
     where: solicitationScope(req.user!),
-    include: solicitationInclude,
+    include: solicitationInclude(req.user!),
     orderBy: { createdAt: "desc" },
   });
   res.json(items);
@@ -42,68 +23,44 @@ solicitationsRouter.get("/solicitacoes", async (req, res) => {
 solicitationsRouter.get("/solicitacoes/:id", async (req, res) => {
   const item = await prisma.solicitation.findFirst({
     where: { AND: [{ id: parseId(req.params.id) }, solicitationScope(req.user!)] },
-    include: solicitationInclude,
+    include: solicitationInclude(req.user!),
   });
   if (!item) throw new AppError("Solicitação não encontrada.", 404);
   res.json(item);
 });
 
-// Corrigir e reenviar (somente em PENDENTE_CORRECAO/RASCUNHO)
+solicitationsRouter.post("/solicitacoes", async (req, res) => {
+  const input = createSolicitationSchema.parse(req.body);
+  res.status(201).json(await SolicitationService.create(input, req.user!));
+});
+
+// Alterar (antes de qualquer análise) ou corrigir uma devolvida
 solicitationsRouter.put("/solicitacoes/:id", async (req, res) => {
   const input = createSolicitationSchema.parse(req.body);
-  const result = await SolicitationService.resubmit(parseId(req.params.id), input, req.user!);
-  res.json(result);
+  res.json(await SolicitationService.update(parseId(req.params.id), input, req.user!));
 });
 
-solicitationsRouter.post(
-  "/solicitacoes",
-  requireRoles(["ADMIN"], { allowSolicitant: true }),
-  async (req, res) => {
-    const input = createSolicitationSchema.parse(req.body);
-    const result = await SolicitationService.create(input, req.user!);
-    res.status(201).json(result);
-  },
-);
+// Devolução: classificar (tipos de erro) e descrever o erro são obrigatórios
+const decisionSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("APPROVE"), reason: z.string().trim().max(2000).nullish() }),
+  z.object({
+    action: z.literal("REJECT"),
+    reason: z.string().trim().min(5, "Descreva o erro encontrado").max(2000),
+    tipoErroIds: tipoErroIdsSchema,
+  }),
+]);
 
-const statusSchema = z.object({
-  action: z.enum(["APPROVE", "REJECT", "PAY"]),
-  role: z.enum(["ADMIN", "FINANCEIRO", "COORDENACAO", "DIRECAO", "FADEX", "AGENTE"]).optional(),
-  reason: z.string().trim().nullish(),
+// Aval da Direção / do Financeiro: a etapa e o perfil ativo definem o efeito
+solicitationsRouter.patch("/solicitacoes/:id/status", async (req, res) => {
+  const body = decisionSchema.parse(req.body);
+  const errors = body.action === "REJECT" ? body.tipoErroIds : [];
+  res.json(await SolicitationService.decide(parseId(req.params.id), req.user!, body.action, body.reason, errors));
 });
 
-solicitationsRouter.patch(
-  "/solicitacoes/:id/status",
-  requireRoles(["DIRECAO", "FINANCEIRO", "FADEX"]),
-  async (req, res) => {
-    const { action, role, reason } = statusSchema.parse(req.body);
-    if (action === "REJECT" && !reason) {
-      throw new AppError("Informe o motivo da devolução", 400);
-    }
-    const result = await SolicitationService.updateStatus(
-      parseId(req.params.id),
-      req.user!,
-      role,
-      action,
-      reason,
-    );
-    res.json(result);
-  },
-);
-
-// Exclui a solicitação (somente quem criou ou ADMIN, e antes do processamento financeiro)
+// Exclusão lógica (antes da viagem), com motivo
 solicitationsRouter.delete("/solicitacoes/:id", async (req, res) => {
-  const id = parseId(req.params.id);
-  const sol = await prisma.solicitation.findUnique({ where: { id } });
-  if (!sol) throw new AppError("Solicitação não encontrada.", 404);
-
-  if (sol.requesterId !== req.user!.id && !hasAnyRole(req.user, ["ADMIN"])) {
-    throw new AppError("Apenas quem criou a solicitação pode excluí-la.", 403);
-  }
-  if (["APROVADO_PARA_PAGAMENTO", "PAGO"].includes(sol.status)) {
-    throw new AppError("Viagens já processadas financeiramente não podem ser excluídas.", 403);
-  }
-
-  // onDelete: Cascade remove detalhes e relatórios vinculados
-  await prisma.solicitation.delete({ where: { id } });
-  res.json({ success: true });
+  const { motivo } = z
+    .object({ motivo: z.string().trim().min(5, "Informe o motivo da exclusão").max(2000) })
+    .parse(req.body ?? {});
+  res.json(await SolicitationService.remove(parseId(req.params.id), req.user!, motivo));
 });

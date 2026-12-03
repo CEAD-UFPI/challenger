@@ -1,21 +1,21 @@
+import type { Role } from "@prisma/client";
 import { NextFunction, Request, Response } from "express";
-import jwt from "jsonwebtoken";
-import { env } from "../config/env";
+import { resolveSession } from "../services/authService";
 import { AppError } from "../utils/AppError";
 
-export type Role =
-  | "ADMIN"
-  | "FINANCEIRO"
-  | "COORDENACAO"
-  | "DIRECAO"
-  | "FADEX"
-  | "AGENTE";
+// Fonte única dos perfis: o enum do schema Prisma
+export type { Role };
 
 export interface AuthUser {
   id: number;
+  /** Perfil ativo nesta requisição — o único considerado nas permissões */
+  role: Role;
+  /** Perfis que o usuário pode ativar (todo usuário é AGENTE) */
   roles: Role[];
+  /** Curso do usuário como agente */
   courseId: number | null;
-  isSolicitant: boolean;
+  /** Curso que coordena (perfil COORDENACAO) */
+  coordCourseId: number | null;
 }
 
 declare global {
@@ -26,32 +26,21 @@ declare global {
   }
 }
 
-export const authenticate = (req: Request, _res: Response, next: NextFunction) => {
+// Express 5 encaminha erros de middlewares assíncronos ao errorHandler.
+// O perfil ativo vem no cabeçalho X-Perfil e só vale se o usuário o possuir.
+export const authenticate = async (req: Request, _res: Response, next: NextFunction) => {
   const [scheme, token] = req.headers.authorization?.split(" ") ?? [];
   if (scheme !== "Bearer" || !token) throw new AppError("Não autorizado", 401);
-
-  try {
-    const payload = jwt.verify(token, env.JWT_SECRET) as AuthUser & { type?: string };
-    // Tokens de convite/reset de senha não servem como sessão
-    if (payload.type) throw new Error();
-    req.user = payload;
-    next();
-  } catch {
-    throw new AppError("Sessão inválida ou expirada", 401);
-  }
+  req.user = await resolveSession(token, req.header("x-perfil"));
+  next();
 };
 
+/** O perfil ativo é um dos informados? */
 export const hasAnyRole = (user: AuthUser | undefined, roles: Role[]) =>
-  !!user && user.roles.some((r) => roles.includes(r));
+  !!user && roles.includes(user.role);
 
-// Permite acesso se o usuário tiver algum dos papéis (ou for solicitante, se indicado)
 export const requireRoles =
-  (roles: Role[], opts: { allowSolicitant?: boolean } = {}) =>
-  (req: Request, _res: Response, next: NextFunction) => {
+  (roles: Role[]) => (req: Request, _res: Response, next: NextFunction) => {
     if (hasAnyRole(req.user, roles)) return next();
-    if (opts.allowSolicitant && req.user?.isSolicitant) return next();
-    throw new AppError("Acesso negado para o seu perfil", 403);
+    throw new AppError("Esta função não está disponível no seu perfil ativo.", 403);
   };
-
-// Papéis com visão global (não filtrada por curso)
-export const SUPER_ROLES: Role[] = ["ADMIN", "FINANCEIRO", "DIRECAO"];

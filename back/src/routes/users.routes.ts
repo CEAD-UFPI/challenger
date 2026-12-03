@@ -1,12 +1,13 @@
-import { Prisma } from "@prisma/client";
-import bcrypt from "bcryptjs";
+import { User } from "@prisma/client";
 import crypto from "crypto";
 import { Request, Router } from "express";
 import { z } from "zod";
 import { prisma } from "../lib/prisma";
-import { hasAnyRole, requireRoles, Role, SUPER_ROLES } from "../middlewares/auth";
+import { can, eligibleAgentsWhere, userScope } from "../lib/permissions";
+import { userDetailSelect, userSummarySelect } from "../lib/selects";
+import { AuthUser, requireRoles, Role } from "../middlewares/auth";
 import { onlyDigits, optionalId, optionalString } from "../schemas/common";
-import { signOneTimeToken } from "../services/authService";
+import { hashPassword, signOneTimeToken } from "../services/authService";
 import { sendConfirmationEmail } from "../services/emailService";
 import { AppError } from "../utils/AppError";
 import { parseId } from "../utils/params";
@@ -16,98 +17,113 @@ export const usersRouter = Router();
 const ROLES = ["ADMIN", "FINANCEIRO", "COORDENACAO", "DIRECAO", "FADEX", "AGENTE"] as const;
 
 const userSchema = z.object({
-  firstName: z.string().trim().min(1, "Informe o nome"),
+  firstName: z.string().trim().min(1, "Informe o nome").max(80),
   lastName: optionalString,
   nomeSocial: optionalString,
-  email: z.string().trim().toLowerCase().email("E-mail inválido"),
+  email: z.string().trim().toLowerCase().email("E-mail inválido").max(254),
   cpf: z
     .string()
     .transform(onlyDigits)
     .refine((v) => v.length === 11, "CPF deve ter 11 dígitos"),
-  role: z.enum(ROLES).optional(),
   roles: z.array(z.enum(ROLES)).optional(),
   courseId: optionalId,
+  cargoId: optionalId,
   bankId: optionalId,
   agencia: optionalString,
   conta: optionalString,
 });
 
-// Quem pode gerenciar quais usuários:
-// - ADMIN/FINANCEIRO: qualquer usuário (só ADMIN atribui perfis além de AGENTE)
-// - Solicitante: apenas agentes do próprio curso
-const canManageAll = (req: Request) => hasAnyRole(req.user, ["ADMIN", "FINANCEIRO"]);
+// --- Quem gerencia quem -------------------------------------------------------
+// ADMIN (controle total): qualquer usuário, perfis de acesso, bloqueio e exclusão.
+// FINANCEIRO: cadastra agentes e altera seus dados (não altera administradores,
+// perfis de acesso, bloqueio nem e-mail de conta já ativada).
+// Ninguém altera a si mesmo por aqui (use "Meu perfil").
 
-const resolveRoles = (req: Request, body: { role?: Role; roles?: Role[] }) => {
-  const requested: Role[] = body.roles?.length ? body.roles : body.role ? [body.role] : ["AGENTE"];
-  if (hasAnyRole(req.user, ["ADMIN"])) return requested;
-  if (requested.some((r) => r !== "AGENTE")) {
-    throw new AppError("Apenas administradores podem atribuir outros perfis além de AGENTE", 403);
-  }
-  return requested;
+export const canManageUser = (user: AuthUser, target: Pick<User, "id" | "roles">) => {
+  if (target.id === user.id || !can.manageUsers(user)) return false;
+  return can.manageAccess(user) || !target.roles.includes("ADMIN");
 };
 
-const resolveCourse = (req: Request, courseId: number | null) => {
-  if (canManageAll(req)) return courseId;
-  if (!req.user!.courseId) throw new AppError("Seu usuário não está vinculado a um curso", 403);
-  return req.user!.courseId;
-};
-
-const assertCanManage = async (req: Request, userId: number) => {
-  const target = await prisma.user.findUnique({ where: { id: userId } });
+const loadManageable = async (req: Request, id: number) => {
+  const target = await prisma.user.findUnique({ where: { id } });
   if (!target) throw new AppError("Usuário não encontrado", 404);
-  if (canManageAll(req)) {
-    if (target.roles.includes("ADMIN") && !hasAnyRole(req.user, ["ADMIN"])) {
-      throw new AppError("Apenas administradores podem alterar outro administrador", 403);
-    }
-    return target;
+  if (target.id === req.user!.id) {
+    throw new AppError('Use a tela "Meu perfil" para alterar os seus próprios dados.', 403);
   }
-  const onlyAgent = target.roles.every((r) => r === "AGENTE");
-  if (!onlyAgent || target.courseId !== req.user!.courseId) {
-    throw new AppError("Você só pode gerenciar agentes do seu curso", 403);
+  if (!canManageUser(req.user!, target)) {
+    throw new AppError("Você não tem permissão para gerenciar este usuário.", 403);
   }
   return target;
 };
 
-// Listagem: gestores veem todos; demais, apenas usuários do próprio curso
+// Todo usuário é AGENTE; os demais perfis só o Admin concede
+const resolveRoles = (user: AuthUser, roles: Role[] | undefined): Role[] | undefined => {
+  if (roles === undefined) return undefined;
+  if (!can.manageAccess(user)) {
+    throw new AppError("Apenas o administrador define os perfis de acesso.", 403);
+  }
+  return [...new Set<Role>(["AGENTE", ...roles])];
+};
+
+const sendInvite = async (user: User) => {
+  const token = signOneTimeToken(user, "invite", "48h");
+  // O cadastro não se perde se o e-mail falhar; o link fica no log do servidor
+  return sendConfirmationEmail(user.email, user.nomeSocial || user.firstName || "Agente", token).catch(
+    () => false,
+  );
+};
+
+// --- Consulta de agentes --------------------------------------------------------
+// Admin, Financeiro e Direção: todos. Coordenação: agentes do seu curso. Demais: nenhum.
 usersRouter.get("/users", async (req, res) => {
   const user = req.user!;
-  let where: Prisma.UserWhereInput = {};
-
-  if (!hasAnyRole(user, [...SUPER_ROLES, "FADEX"])) {
-    if (!user.courseId) return res.json([]);
-    where = { courseId: user.courseId };
-  }
+  const where = userScope(user);
+  if (!where) return res.json([]);
 
   const users = await prisma.user.findMany({
     where,
-    include: { course: { select: { id: true, nome: true } } },
-    orderBy: { firstName: "asc" },
+    select: userDetailSelect,
+    orderBy: [{ firstName: "asc" }, { lastName: "asc" }],
   });
-  res.json(users);
+  res.json(users.map((u) => ({ ...u, canManage: canManageUser(user, u) })));
 });
 
-const manageGuard = requireRoles(["ADMIN", "FINANCEIRO"], { allowSolicitant: true });
+// Agentes que a Coordenação pode incluir numa solicitação do seu curso:
+// do próprio curso ou com cargo liberado para qualquer curso
+usersRouter.get("/agentes-elegiveis", requireRoles(["COORDENACAO", "ADMIN"]), async (req, res) => {
+  const user = req.user!;
+  const courseId =
+    user.role === "ADMIN" ? Number(req.query.courseId) || null : user.coordCourseId;
+  if (!courseId) return res.json([]);
+
+  const agents = await prisma.user.findMany({
+    where: eligibleAgentsWhere(courseId),
+    select: userSummarySelect,
+    orderBy: [{ firstName: "asc" }, { lastName: "asc" }],
+  });
+  res.json(agents);
+});
+
+const manageGuard = requireRoles(["ADMIN", "FINANCEIRO"]);
+const accessGuard = requireRoles(["ADMIN"]);
 
 // Cria o usuário com senha aleatória e envia convite para ele definir a própria senha
 usersRouter.post("/users", manageGuard, async (req, res) => {
   const data = userSchema.parse(req.body);
-  const roles = resolveRoles(req, data);
-  const courseId = resolveCourse(req, data.courseId);
+  const roles = resolveRoles(req.user!, data.roles) ?? ["AGENTE"];
 
-  const passwordHash = await bcrypt.hash(crypto.randomBytes(24).toString("hex"), 10);
-  const username = await uniqueUsername(data.email.split("@")[0]);
-
-  const user = await prisma.user.create({
+  const created = await prisma.user.create({
     data: {
       firstName: data.firstName,
       lastName: data.lastName,
       nomeSocial: data.nomeSocial,
       email: data.email,
       cpf: data.cpf,
-      username,
-      passwordHash,
+      username: await uniqueUsername(data.email.split("@")[0]),
+      passwordHash: await hashPassword(crypto.randomBytes(24).toString("hex")),
       roles,
-      courseId,
+      courseId: data.courseId,
+      cargoId: data.cargoId,
       bankId: data.bankId,
       agencia: data.agencia,
       conta: data.conta,
@@ -115,33 +131,30 @@ usersRouter.post("/users", manageGuard, async (req, res) => {
     },
   });
 
-  const token = signOneTimeToken(user, "invite", "48h");
-  // O cadastro não é perdido se o e-mail falhar; o link fica no log do servidor
-  const sent = await sendConfirmationEmail(
-    user.email,
-    user.nomeSocial || user.firstName || "Agente",
-    token,
-  ).catch(() => false);
-
-  if (sent) {
-    res.status(201).json({ message: "Usuário criado e e-mail de convite enviado!", user });
-  } else {
-    console.warn(`Convite não enviado para ${user.email}.`);
-    res.status(201).json({
-      message: "Usuário criado, mas o e-mail de convite não pôde ser enviado. Contate o suporte.",
-      user,
-    });
-  }
+  const sent = await sendInvite(created);
+  const user = await prisma.user.findUnique({ where: { id: created.id }, select: userDetailSelect });
+  res.status(201).json({
+    message: sent
+      ? "Usuário criado e convite enviado por e-mail!"
+      : 'Usuário criado, mas o convite não pôde ser enviado. Use "Reenviar convite" mais tarde.',
+    inviteSent: sent,
+    user,
+  });
 });
 
 usersRouter.put("/users/:id", manageGuard, async (req, res) => {
   const id = parseId(req.params.id);
-  await assertCanManage(req, id);
-
+  const target = await loadManageable(req, id);
   const data = userSchema.partial().parse(req.body);
-  const roles = data.role || data.roles ? resolveRoles(req, data) : undefined;
 
-  const user = await prisma.user.update({
+  const emailChanged = data.email !== undefined && data.email !== target.email.toLowerCase();
+  // Trocar o e-mail de uma conta ativa permitiria tomá-la via "esqueci minha senha"
+  if (emailChanged && target.status !== "PENDENTE" && !can.manageAccess(req.user!)) {
+    throw new AppError("O e-mail de uma conta já ativada só pode ser alterado pelo administrador.", 403);
+  }
+  const roles = resolveRoles(req.user!, data.roles);
+
+  const updated = await prisma.user.update({
     where: { id },
     data: {
       firstName: data.firstName,
@@ -150,22 +163,68 @@ usersRouter.put("/users/:id", manageGuard, async (req, res) => {
       email: data.email,
       cpf: data.cpf,
       roles,
-      courseId: data.courseId !== undefined ? resolveCourse(req, data.courseId) : undefined,
+      courseId: data.courseId,
+      cargoId: data.cargoId,
       bankId: data.bankId,
       agencia: data.agencia,
       conta: data.conta,
+      // E-mail ou perfis alterados: encerra as sessões abertas do usuário
+      ...((emailChanged || roles) && { sessionVersion: { increment: 1 } }),
     },
   });
 
-  res.json({ message: "Usuário atualizado com sucesso", user });
+  // Convite pendente segue para o novo endereço
+  if (emailChanged && updated.status === "PENDENTE") await sendInvite(updated);
+
+  const user = await prisma.user.findUnique({ where: { id }, select: userDetailSelect });
+  res.json({ message: "Usuário atualizado com sucesso.", user });
 });
 
-usersRouter.delete("/users/:id", manageGuard, async (req, res) => {
+// Bloqueia ou reativa o acesso (Admin). Bloquear encerra as sessões na hora.
+usersRouter.patch("/users/:id/status", accessGuard, async (req, res) => {
   const id = parseId(req.params.id);
-  if (id === req.user!.id) throw new AppError("Você não pode excluir o próprio usuário", 400);
-  await assertCanManage(req, id);
+  const target = await loadManageable(req, id);
+  const { status } = z.object({ status: z.enum(["ATIVO", "BLOQUEADO"]) }).parse(req.body);
 
-  await prisma.user.delete({ where: { id } });
+  if (status === "ATIVO" && target.status === "PENDENTE") {
+    throw new AppError("Este usuário ainda não aceitou o convite. Reenvie o convite.", 409);
+  }
+
+  const user = await prisma.user.update({
+    where: { id },
+    data: { status, sessionVersion: { increment: 1 } },
+    select: userDetailSelect,
+  });
+  res.json({ message: status === "BLOQUEADO" ? "Acesso bloqueado." : "Acesso reativado.", user });
+});
+
+usersRouter.post("/users/:id/convite", manageGuard, async (req, res) => {
+  const target = await loadManageable(req, parseId(req.params.id));
+  if (target.status !== "PENDENTE") throw new AppError("Este usuário já ativou a conta.", 409);
+  const sent = await sendInvite(target);
+  if (!sent) throw new AppError("Não foi possível enviar o e-mail. Verifique o SMTP.", 502);
+  res.json({ message: "Convite reenviado." });
+});
+
+usersRouter.delete("/users/:id", accessGuard, async (req, res) => {
+  const id = parseId(req.params.id);
+  await loadManageable(req, id);
+
+  const [asRequester, asAgent] = await Promise.all([
+    prisma.solicitation.count({ where: { requesterId: id } }),
+    prisma.solicitationDetail.count({ where: { agentId: id } }),
+  ]);
+  if (asRequester + asAgent > 0) {
+    throw new AppError(
+      "Usuário possui viagens registradas e não pode ser excluído. Bloqueie o acesso em vez disso.",
+      409,
+    );
+  }
+
+  await prisma.$transaction([
+    prisma.solicitant.deleteMany({ where: { userId: id } }),
+    prisma.user.delete({ where: { id } }),
+  ]);
   res.json({ success: true });
 });
 

@@ -3,17 +3,18 @@ import { useAuthStore } from "../store/authStore";
 
 const api = axios.create({
   // Defina VITE_API_URL no .env do frontend (ex.: https://servidor/api)
-  baseURL: import.meta.env.VITE_API_URL || "http://localhost:3000/api",
+  baseURL: import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "http://localhost:3000/api" : "/api"),
   headers: {
     "Content-Type": "application/json",
   },
 });
 
-// Anexa o token do usuário logado em todas as requisições
+// Anexa o token e o perfil ativo (o backend só aceita um perfil que o usuário possua)
 api.interceptors.request.use((config) => {
-  const token = useAuthStore.getState().token;
+  const { token, activeRole } = useAuthStore.getState();
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
+    config.headers["X-Perfil"] = activeRole;
   }
   return config;
 });

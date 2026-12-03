@@ -1,17 +1,28 @@
-import { Lock, User, ArrowLeft, Mail, Loader2 } from "lucide-react";
-import React, { useEffect, useState } from "react";
+import { ArrowLeft, Lock, Mail } from "lucide-react";
+import { useEffect, useState, type ComponentProps, type FormEvent, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
-import { useAuthStore } from "../store/authStore";
+import AuthShell from "../components/AuthShell";
+import { Alert, Button, Field, Input } from "../components/ui";
+import { apiError } from "../lib/utils";
 import api from "../services/api";
+import { useAuthStore } from "../store/authStore";
+
+function IconInput({ icon, ...props }: ComponentProps<typeof Input> & { icon: ReactNode }) {
+  return (
+    <div className="relative">
+      <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-400" aria-hidden>
+        {icon}
+      </span>
+      <Input {...props} className="h-11 pl-10" />
+    </div>
+  );
+}
 
 export default function Login() {
   const { login, isAuthenticated } = useAuthStore();
   const navigate = useNavigate();
 
-  // Estados de navegação interna
   const [isForgotMode, setIsForgotMode] = useState(false);
-
-  // Estados do formulário
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -22,187 +33,122 @@ export default function Login() {
     if (isAuthenticated) navigate("/app");
   }, [isAuthenticated, navigate]);
 
-  const handleLogin = async (e: React.FormEvent) => {
+  const switchMode = (forgot: boolean) => {
+    setIsForgotMode(forgot);
+    setError("");
+    setSuccessMsg("");
+  };
+
+  const handleLogin = async (e: FormEvent) => {
     e.preventDefault();
     setError("");
     setLoading(true);
     try {
       await login(email, password);
-    } catch (err: any) {
-      setError(err.response?.data?.error || "Acesso negado. Verifique suas credenciais.");
+    } catch (err) {
+      setError(apiError(err, "Acesso negado. Verifique suas credenciais."));
     } finally {
       setLoading(false);
     }
   };
 
-  // Função para recuperar senha
-  const handleForgotPassword = async (e: React.FormEvent) => {
+  const handleForgotPassword = async (e: FormEvent) => {
     e.preventDefault();
     setError("");
     setSuccessMsg("");
     setLoading(true);
-
     try {
       await api.post("/auth/forgot-password", { email });
-      setSuccessMsg(
-        "Se este e-mail estiver cadastrado, você receberá um link em instantes.",
-      );
-      // Limpa o campo após sucesso
+      setSuccessMsg("Se este e-mail estiver cadastrado, você receberá um link em instantes.");
       setEmail("");
-    } catch (err: any) {
-      setError(err.response?.data?.error || "Erro ao solicitar recuperação.");
+    } catch (err) {
+      setError(apiError(err, "Erro ao solicitar recuperação."));
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-900 p-4 animate-in fade-in duration-700">
-      <div className="w-full max-w-md bg-white rounded-[2rem] shadow-2xl p-8 md:p-12 relative overflow-hidden">
-        <div className="absolute top-0 left-0 w-full h-2 bg-gradient-to-r from-blue-600 to-purple-600"></div>
-
-        <div className="text-center mb-10 flex flex-col items-center">
-          <div className="w-20 h-20 bg-slate-50 rounded-full flex items-center justify-center mb-4 shadow-inner">
-            <img
-              src="/brand.png"
-              alt="Logo"
-              className="h-12 object-contain"
-              onError={(e) => (e.currentTarget.style.display = "none")}
-            />
-          </div>
-          <h1 className="text-4xl font-black text-slate-900 tracking-tighter mb-1">
-            CHALLENGER
-          </h1>
-          <p className="text-slate-400 font-medium text-xs tracking-widest uppercase">
-            {isForgotMode
-              ? "Recuperação de Acesso"
-              : "Gestão Inteligente de Viagens"}
-          </p>
-        </div>
-
-        {/* MENSAGENS DE FEEDBACK */}
-        {error && (
-          <div className="mb-4 p-3 bg-red-50 text-red-600 text-xs font-bold rounded-lg text-center border border-red-100">
-            {error}
-          </div>
-        )}
-        {successMsg && (
-          <div className="mb-4 p-3 bg-emerald-50 text-emerald-600 text-xs font-bold rounded-lg text-center border border-emerald-100">
-            {successMsg}
-          </div>
-        )}
+    <AuthShell
+      title={isForgotMode ? "Recuperar acesso" : "Entrar"}
+      description={
+        isForgotMode
+          ? "Informe seu e-mail institucional. Enviaremos um link para definir uma nova senha."
+          : "Use seu e-mail institucional e senha para acessar o sistema."
+      }>
+      <div className="space-y-4">
+        {error && <Alert tone="danger">{error}</Alert>}
+        {successMsg && <Alert tone="success">{successMsg}</Alert>}
 
         {!isForgotMode ? (
-          /* FORMULÁRIO DE LOGIN */
           <form onSubmit={handleLogin} className="space-y-5">
-            <div className="space-y-1">
-              <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">
-                Login (E-mail)
-              </label>
-              <div className="relative group">
-                <User
-                  className="absolute left-4 top-3.5 text-slate-400 group-focus-within:text-blue-600 transition-colors"
-                  size={20}
-                />
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="w-full pl-12 p-3.5 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-blue-600 outline-none transition-all font-medium text-slate-700"
-                  placeholder="usuario@instituicao.edu.br"
-                />
-              </div>
-            </div>
+            <Field label="E-mail">
+              <IconInput
+                icon={<Mail size={17} />}
+                type="email"
+                autoComplete="username"
+                required
+                autoFocus
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="usuario@ufpi.edu.br"
+              />
+            </Field>
 
-            <div className="space-y-1">
-              <div className="flex justify-between items-center ml-1">
-                <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest">
-                  Senha
-                </label>
+            <Field
+              label="Senha"
+              labelAside={
                 <button
                   type="button"
-                  onClick={() => {
-                    setIsForgotMode(true);
-                    setError("");
-                    setSuccessMsg("");
-                  }}
-                  className="text-xs font-bold text-blue-600 hover:underline">
+                  onClick={() => switchMode(true)}
+                  className="rounded text-sm font-medium text-brand-700 underline-offset-2 hover:text-brand-800 hover:underline">
                   Esqueci minha senha
                 </button>
-              </div>
-              <div className="relative group">
-                <Lock
-                  className="absolute left-4 top-3.5 text-slate-400 group-focus-within:text-blue-600 transition-colors"
-                  size={20}
-                />
-                <input
-                  type="password"
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="w-full pl-12 p-3.5 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-blue-600 outline-none transition-all font-medium text-slate-700"
-                  placeholder="••••••••"
-                />
-              </div>
-            </div>
+              }>
+              <IconInput
+                icon={<Lock size={17} />}
+                type="password"
+                autoComplete="current-password"
+                required
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="••••••••"
+              />
+            </Field>
 
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full bg-slate-900 hover:bg-blue-600 text-white font-bold py-4 rounded-xl transition-all shadow-xl disabled:opacity-70 uppercase tracking-wider text-sm mt-4 flex justify-center items-center gap-2">
-              {loading ? (
-                <Loader2 className="animate-spin" size={18} />
-              ) : (
-                "Entrar na Plataforma"
-              )}
-            </button>
+            <Button type="submit" size="lg" loading={loading} className="w-full">
+              {loading ? "Entrando..." : "Entrar"}
+            </Button>
           </form>
         ) : (
-          /* FORMULÁRIO DE ESQUECI SENHA */
-          <form
-            onSubmit={handleForgotPassword}
-            className="space-y-5 animate-in slide-in-from-right-4 duration-300">
-            <div className="space-y-1">
-              <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">
-                E-mail para Recuperação
-              </label>
-              <div className="relative group">
-                <Mail
-                  className="absolute left-4 top-3.5 text-slate-400 group-focus-within:text-blue-600 transition-colors"
-                  size={20}
-                />
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="w-full pl-12 p-3.5 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-blue-600 outline-none transition-all font-medium text-slate-700"
-                  placeholder="Seu e-mail cadastrado"
-                />
-              </div>
-            </div>
+          <form onSubmit={handleForgotPassword} className="space-y-5">
+            <Field label="E-mail cadastrado">
+              <IconInput
+                icon={<Mail size={17} />}
+                type="email"
+                autoComplete="email"
+                required
+                autoFocus
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="usuario@ufpi.edu.br"
+              />
+            </Field>
 
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-4 rounded-xl transition-all shadow-xl disabled:opacity-70 uppercase tracking-wider text-sm flex justify-center items-center gap-2">
-              {loading ? (
-                <Loader2 className="animate-spin" size={18} />
-              ) : (
-                "Enviar Link de Acesso"
-              )}
-            </button>
+            <Button type="submit" size="lg" loading={loading} className="w-full">
+              {loading ? "Enviando..." : "Enviar link de acesso"}
+            </Button>
 
-            <button
-              type="button"
-              onClick={() => setIsForgotMode(false)}
-              className="w-full flex items-center justify-center gap-2 text-xs font-bold text-slate-400 hover:text-slate-600 transition-colors">
-              <ArrowLeft size={14} /> Voltar para o Login
-            </button>
+            <Button variant="ghost" onClick={() => switchMode(false)} icon={<ArrowLeft size={16} />} className="w-full">
+              Voltar para o login
+            </Button>
           </form>
         )}
+
+        <p className="pt-6 text-xs leading-relaxed text-ink-500">
+          Primeiro acesso? Utilize o link de ativação enviado ao seu e-mail pela equipe do CEAD.
+        </p>
       </div>
-    </div>
+    </AuthShell>
   );
 }

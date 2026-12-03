@@ -51,6 +51,12 @@ enum State {
   TO
 }
 
+enum UserStatus {
+  PENDENTE // Convite enviado, senha ainda não definida
+  ATIVO
+  BLOQUEADO
+}
+
 enum Titulacao {
   GRADUACAO
   ESPECIALIZACAO
@@ -79,15 +85,15 @@ enum Gender {
   NAO_INFORMADO
 }
 
-// ATUALIZADO: Novos status conforme seu fluxo (Regra 3)
+// Fluxo: Coordenação → Direção → Financeiro (ciclo de correções com a Coordenação) → Aprovada
 enum SolicitationStatus {
-  RASCUNHO // Criada pelo Solicitante
-  AGUARDANDO_DIRECAO // Enviada para Direção (1ª Aprovação)
-  PENDENTE_CORRECAO // Direção ou Financeiro devolveu
-  AGUARDANDO_FINANCEIRO // Direção aprovou -> Vai para Financeiro
-  APROVADO_PARA_PAGAMENTO // Financeiro aprovou -> Vai para FADEX
-  PAGO // FADEX pagou
-  CANCELADO
+  RASCUNHO
+  AGUARDANDO_DIRECAO // Criada pela Coordenação; aguarda o aval da Direção
+  PENDENTE_CORRECAO // Devolvida à Coordenação (pela Direção ou pelo Financeiro)
+  AGUARDANDO_FINANCEIRO // Aguarda o aval final do Financeiro
+  APROVADA // Aval do Financeiro: relatórios de viagem liberados aos agentes
+  CONCLUIDA // Todos os relatórios conferidos pela FADEX
+  EXCLUIDA // Exclusão lógica pela Coordenação (antes da viagem)
 }
 
 enum TransportType {
@@ -108,20 +114,22 @@ enum TravelType {
   INTERNACIONAL
 }
 
-// ATUALIZADO: Status do relatório
+// Prestação de contas: Agente → Coordenação do curso → FADEX
 enum ReportStatus {
-  ABERTO // Criado automaticamente pela Trigger
-  FECHADO // Agente anexou comprovantes
-  EM_CORRECAO // FADEX pediu ajustes
-  APROVADO // FADEX finalizou
-  ARQUIVADO
+  ABERTO // Aguarda o agente (liberado após o aval do Financeiro)
+  ENVIADO // Agente enviou; aguarda a Coordenação
+  EM_CORRECAO // Devolvido pela Coordenação; o reenvio volta à Coordenação
+  CONFERIDO_COORDENACAO // Ok da Coordenação; aguarda a FADEX
+  EM_CORRECAO_FADEX // Devolvido pela FADEX; o reenvio volta direto à FADEX
+  APROVADO // Ok da FADEX: valor descontado do projeto
+  ARQUIVADO // Solicitação excluída
 }
 
-enum RefusalReason {
-  DOCUMENTACAO_INCOMPLETA
-  DADOS_INCORRETOS
-  FALTA_DE_COMPROVANTES
-  OUTROS
+// A que tipo de documento um erro de devolução se aplica
+enum ErroAplicaA {
+  SOLICITACAO
+  RELATORIO
+  AMBOS
 }
 
 // --- MODELS ---
@@ -135,9 +143,9 @@ model User {
   lastName     String?
   roles        Role[]  @default([AGENTE])
 
-  // --- NOVO: STATUS DO USUÁRIO ---
-  status String @default("PENDENTE") // PENDENTE, ATIVO, BLOQUEADO
-  // -------------------------------
+  status         UserStatus @default(PENDENTE)
+  // Incrementado ao trocar senha ou bloquear: invalida as sessões abertas
+  sessionVersion Int        @default(0)
 
   // --- VÍNCULO COM O CURSO (Departamento) ---
   course   Course? @relation("UserCourse", fields: [courseId], references: [id])
@@ -166,6 +174,8 @@ model User {
   // Profissional e Bancário
   titulacao Titulacao?
   funcao    Funcao?
+  cargo     Cargo?     @relation(fields: [cargoId], references: [id])
+  cargoId   Int?
 
   banco  Bank? @relation(fields: [bankId], references: [id])
   bankId Int?
@@ -180,9 +190,12 @@ model User {
   profileImage     String?
 
   // Relacionamentos
-  solicitationsCreated Solicitation[]       @relation("Solicitante")
+  solicitationsCreated Solicitation[]        @relation("Solicitante")
   detailsAsAgent       SolicitationDetail[]
   solicitantProfile    Solicitant?
+  solicitationActions  SolicitationHistory[]
+  reportActions        ReportHistory[]
+  projectMovements     ProjectMovement[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -190,14 +203,26 @@ model User {
   @@map("users")
 }
 
+// Cargo do agente: define se ele só viaja pelo próprio curso (ex.: Tutor)
+// ou pode ser incluído em solicitações de qualquer curso
+model Cargo {
+  id            Int     @id @default(autoincrement())
+  nome          String  @unique
+  qualquerCurso Boolean @default(false)
+  users         User[]
+
+  @@map("cargos")
+}
+
 model Course {
   id   Int    @id @default(autoincrement())
   nome String @unique
 
   // Relacionamentos
-  solicitants Solicitant[]
-  users       User[]       @relation("UserCourse") // <--- NOVO: Lista de usuários do curso
-  projects    Project[]
+  solicitants   Solicitant[]
+  users         User[]         @relation("UserCourse")
+  projects      Project[]
+  solicitations Solicitation[]
 
   @@map("cursos")
 }
@@ -248,8 +273,30 @@ model Project {
   details       SolicitationDetail[]
   course        Course?              @relation(fields: [courseId], references: [id])
   courseId      Int?
+  movements     ProjectMovement[]
 
   @@map("projetos")
+}
+
+// Extrato do projeto: cada desconto feito no Ok da FADEX a um relatório de viagem
+model ProjectMovement {
+  id        Int      @id @default(autoincrement())
+  data      DateTime @default(now())
+  valor     Decimal  @db.Decimal(14, 2) // negativo = débito
+  saldoApos Decimal  @db.Decimal(14, 2)
+  descricao String
+
+  project   Project @relation(fields: [projectId], references: [id])
+  projectId Int
+
+  report   TravelReport? @relation(fields: [reportId], references: [id], onDelete: SetNull)
+  reportId Int?          @unique
+
+  user   User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+  userId Int?
+
+  @@index([projectId])
+  @@map("movimentacoes_projeto")
 }
 
 model Destination {
@@ -270,10 +317,10 @@ model Solicitation {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  // Regra 2: Solicitante define a viagem aqui (Origem/Destino/Datas iguais para todos)
   motivoSolicitacao String   @db.Text
   origem            String // Texto ou ID se quiser forçar relação
   destino           String // Texto ou ID se quiser forçar relação
+  // Período total: primeira saída e último retorno entre os agentes (calculado)
   dataIda           DateTime
   dataVolta         DateTime
 
@@ -282,13 +329,77 @@ model Solicitation {
   observacaoDevolucao String?            @db.Text
   isTemporaria        Boolean            @default(false)
 
-  // Quem criou (Solicitante)
-  requester   User @relation("Solicitante", fields: [requesterId], references: [id])
+  // Quem criou (Coordenação) e o curso da solicitação
+  requester   User    @relation("Solicitante", fields: [requesterId], references: [id])
   requesterId Int
+  course      Course? @relation(fields: [courseId], references: [id])
+  courseId    Int?
 
   details SolicitationDetail[]
+  history SolicitationHistory[]
 
   @@map("solicitacoes")
+}
+
+// Trilha de auditoria: quem fez o quê, quando, em cada solicitação
+model SolicitationHistory {
+  id         Int                 @id @default(autoincrement())
+  data       DateTime            @default(now())
+  acao       String // CRIADA, REENVIADA, APROVADA, DEVOLVIDA, PAGA, CANCELADA
+  deStatus   SolicitationStatus?
+  paraStatus SolicitationStatus
+  observacao String?             @db.Text
+  // Correções: o que mudou ([{ campo, de, para }])
+  alteracoes Json?
+
+  solicitation   Solicitation @relation(fields: [solicitationId], references: [id], onDelete: Cascade)
+  solicitationId Int
+
+  user   User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+  userId Int?
+
+  erros ErroSolicitacao[]
+
+  @@index([solicitationId])
+  @@map("historico_solicitacoes")
+}
+
+// Tipos de erro que justificam devoluções (cadastro do Financeiro/Admin).
+// Classificar cada devolução permite medir os erros mais frequentes e orientar a correção.
+model TipoErro {
+  id         Int         @id @default(autoincrement())
+  nome       String      @unique
+  aplicaA    ErroAplicaA @default(AMBOS)
+  // Como evitar/corrigir: exibido a quem recebe a devolução e na página de erros frequentes
+  orientacao String?     @db.Text
+  ativo      Boolean     @default(true)
+
+  solicitacoes ErroSolicitacao[]
+  relatorios   ErroRelatorio[]
+
+  @@map("tipos_erro")
+}
+
+model ErroSolicitacao {
+  history    SolicitationHistory @relation(fields: [historyId], references: [id], onDelete: Cascade)
+  historyId  Int
+  tipoErro   TipoErro            @relation(fields: [tipoErroId], references: [id])
+  tipoErroId Int
+
+  @@id([historyId, tipoErroId])
+  @@index([tipoErroId])
+  @@map("erros_solicitacao")
+}
+
+model ErroRelatorio {
+  history    ReportHistory @relation(fields: [historyId], references: [id], onDelete: Cascade)
+  historyId  Int
+  tipoErro   TipoErro      @relation(fields: [tipoErroId], references: [id])
+  tipoErroId Int
+
+  @@id([historyId, tipoErroId])
+  @@index([tipoErroId])
+  @@map("erros_relatorio")
 }
 
 // ATUALIZADO: Detalhe por Agente
@@ -302,6 +413,10 @@ model SolicitationDetail {
   // O Agente que vai viajar
   agent   User @relation(fields: [agentId], references: [id])
   agentId Int
+
+  // Saída e retorno deste agente (cada agente pode ter datas e diárias diferentes)
+  dataIda   DateTime
+  dataVolta DateTime
 
   // Dados Financeiros/Administrativos (Regra 2: Solicitante preenche)
   // Mantive obrigatório (sem ?) pois você disse que "Devem ser preenchidos"
@@ -323,8 +438,10 @@ model SolicitationDetail {
   tipoViagem     TravelType?
 
   // Valores
-  qtdDiarias Decimal  @db.Decimal(4, 1) // Regra 3: Max 3.5
-  autorizada Boolean? @default(false)
+  qtdDiarias  Decimal  @db.Decimal(4, 1) // Regra 3: Max 3.5
+  // Valor unitário da diária no momento da solicitação (não muda se a tabela mudar)
+  valorDiaria Decimal  @default(0) @db.Decimal(10, 2)
+  autorizada  Boolean? @default(false)
 
   // Referências de origem/destino individuais (opcional, já que tem no header)
   origin    Destination? @relation("OriginDestinations", fields: [originId], references: [id])
@@ -355,20 +472,25 @@ model TravelReport {
   detail   SolicitationDetail @relation(fields: [detailId], references: [id], onDelete: Cascade)
   detailId Int                @unique
 
-  history ReportHistory[]
+  history  ReportHistory[]
+  movement ProjectMovement?
 
   @@map("relatorios_viagem")
 }
 
 model ReportHistory {
-  id           Int            @id @default(autoincrement())
-  data         DateTime       @default(now())
-  acao         String
-  motivoRecusa RefusalReason?
-  observacao   String?
+  id         Int      @id @default(autoincrement())
+  data       DateTime @default(now())
+  acao       String
+  observacao String?
 
   report   TravelReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
   reportId Int
+
+  user   User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+  userId Int?
+
+  erros ErroRelatorio[]
 
   @@map("historico_relatorios")
 }

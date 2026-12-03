@@ -1,223 +1,222 @@
-import {
-  AlertCircle,
-  AlertTriangle,
-  CheckCircle,
-  Clock,
-  FileText,
-  Lock,
-  Plus,
-  Wallet,
-} from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { AlertTriangle, ArrowRight, CheckCircle, Clock, FileCheck, FileText, HelpCircle, Plus, User, Wallet } from "lucide-react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
+import { Alert, Card, CardHeader, EmptyState, LoadingBlock, StatusBadge, buttonStyles } from "../components/ui";
+import { can, isTripAuthorized, reportActions, solicitationActions } from "../lib/permissions";
+import { cn, formatCurrency, formatDate, roleLabel } from "../lib/utils";
 import api from "../services/api";
 import { useAuthStore } from "../store/authStore";
+import type { Project, Solicitation, TravelReport } from "../types";
 
-// Relatório em aberto (ou em correção) com prazo vencido bloqueia novas viagens (Regra 5)
-const isReportPending = (report: any) =>
-  report && ["ABERTO", "EM_CORRECAO"].includes(report.status);
-const isReportOverdue = (report: any) =>
-  isReportPending(report) && new Date(report.prazoLimite) < new Date();
-
-// Detalhes (viagens) em que o usuário logado é o agente
-const myTrips = (solicitacoes: any[], userId?: number) =>
-  solicitacoes.flatMap((s: any) => s.details ?? []).filter((d: any) => d.agentId === userId);
-
-// Componente visual de Card
-const StatsCard = ({ icon, label, value, color, highlight }: any) => {
-  const colors: any = {
-    blue: "bg-blue-100 text-blue-600",
-    red: "bg-red-100 text-red-600",
-    green: "bg-green-100 text-green-600",
-    slate: "bg-slate-100 text-slate-600",
-  };
-  return (
-    <div
-      className={`bg-white p-6 rounded-3xl shadow-sm border ${
-        highlight ? "border-red-500 ring-4 ring-red-50" : "border-slate-200"
-      } flex items-center gap-5 transition-transform hover:scale-105`}>
-      <div className={`p-4 rounded-2xl ${colors[color] || colors.slate}`}>
-        {icon}
+function StatTile({ icon, label, value, hint, to, emphasis }: { icon: ReactNode; label: string; value: ReactNode; hint?: string; to?: string; emphasis?: "danger" }) {
+  const body = (
+    <Card className={cn("relative h-full overflow-hidden p-5 transition-colors", to && "hover:border-brand-300", emphasis === "danger" && "border-red-300")}>
+      {emphasis === "danger" && <span aria-hidden className="absolute inset-y-0 left-0 w-1 bg-red-600" />}
+      <div className="flex items-start justify-between gap-3">
+        <p className="text-sm font-medium text-ink-600">{label}</p>
+        <span className={cn("text-ink-400", emphasis === "danger" && "text-red-600")} aria-hidden>
+          {icon}
+        </span>
       </div>
-      <div>
-        <p className="text-[10px] text-slate-400 font-black uppercase tracking-widest leading-none mb-1">
-          {label}
-        </p>
-        <p className="text-2xl font-black text-slate-900 leading-none">
-          {value}
-        </p>
-      </div>
-    </div>
+      <p className="tabular mt-3 font-display text-[1.85rem] font-semibold leading-none tracking-tight text-ink-950">{value}</p>
+      {hint && <p className="mt-2 text-xs text-ink-500">{hint}</p>}
+    </Card>
   );
-};
-
-const DynamicStatsCards = ({ solicitacoes, projetos }: { solicitacoes: any[]; projetos: any[] }) => {
-  const { user } = useAuthStore();
-
-  const stats = useMemo(() => {
-    return {
-      saldoTotal: projetos.reduce((acc: number, p: any) => acc + Number(p.saldo), 0),
-      pendentesAprovacao: solicitacoes.filter((s: any) =>
-        (user?.roles.includes("DIRECAO") && s.status === "AGUARDANDO_DIRECAO") ||
-        (user?.roles.includes("FINANCEIRO") && s.status === "AGUARDANDO_FINANCEIRO")
-      ).length,
-      minhasViagens: solicitacoes.filter((s: any) => s.requesterId === user?.id).length,
-      relatoriosPendentes: myTrips(solicitacoes, user?.id).filter((d: any) =>
-        isReportPending(d.report),
-      ).length
-    };
-  }, [solicitacoes, projetos, user]);
-
-  return (
-    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-      {/* CARD: SALDO (Apenas Admin/Financeiro) */}
-      {(user?.roles.includes("ADMIN") || user?.roles.includes("FINANCEIRO")) && (
-        <StatsCard icon={<Wallet size={20} />} label="Saldo Geral TEDs" value={`R$ ${stats.saldoTotal.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`} color="green" />
-      )}
-
-      {/* CARD: PENDÊNCIAS DE APROVAÇÃO (Direção/Financeiro) */}
-      {["ADMIN", "FINANCEIRO", "DIRECAO"].some(r => user?.roles.includes(r)) && (
-        <StatsCard icon={<Clock size={20} />} label="Para Aprovar" value={stats.pendentesAprovacao} color="red" />
-      )}
-
-      {/* CARD: RELATÓRIOS (Agente) */}
-      {user?.isSolicitant && (
-        <StatsCard icon={<AlertTriangle size={20} />} label="Relatórios Pendentes" value={stats.relatoriosPendentes} color="red" highlight={stats.relatoriosPendentes > 0} />
-      )}
-
-      {/* CARD: SUCESSO (Todos) */}
-      <StatsCard icon={<CheckCircle size={20} />} label="Minhas Viagens" value={stats.minhasViagens} color="blue" />
-    </div>
+  return to ? (
+    <Link to={to} className="block rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500">
+      {body}
+    </Link>
+  ) : (
+    body
   );
 }
 
+function QuickLink({ to, icon, title, description }: { to: string; icon: ReactNode; title: string; description: string }) {
+  return (
+    <Link
+      to={to}
+      className="group flex items-start gap-4 rounded-xl border border-ink-200 bg-white p-5 shadow-card transition-colors hover:border-brand-300 hover:bg-brand-50/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500">
+      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-brand-50 text-brand-700" aria-hidden>
+        {icon}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block font-semibold text-ink-900">{title}</span>
+        <span className="mt-0.5 block text-sm text-ink-600">{description}</span>
+      </span>
+      <ArrowRight size={18} className="mt-1 text-ink-400 transition-transform group-hover:translate-x-0.5 group-hover:text-brand-700" aria-hidden />
+    </Link>
+  );
+}
+
+const pendingReport = (r: TravelReport) =>
+  ["ABERTO", "EM_CORRECAO", "EM_CORRECAO_FADEX"].includes(r.status) && isTripAuthorized(r.detail.solicitation.status);
+
 export default function Dashboard() {
   const { user, activeRole } = useAuthStore();
-  const [solicitacoes, setSolicitacoes] = useState<any[]>([]);
-  const [projetos, setProjetos] = useState<any[]>([]);
+  const [solicitacoes, setSolicitacoes] = useState<Solicitation[]>([]);
+  const [relatorios, setRelatorios] = useState<TravelReport[]>([]);
+  const [projetos, setProjetos] = useState<Project[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  const isAgent = activeRole === "AGENTE";
 
   useEffect(() => {
-    api.get("/solicitacoes").then((r) => setSolicitacoes(r.data)).catch(() => {});
-    api.get("/projetos").then((r) => setProjetos(r.data)).catch(() => {});
-  }, []);
+    setLoading(true);
+    Promise.allSettled([
+      api.get<TravelReport[]>("/relatorios").then((r) => setRelatorios(r.data)),
+      ...(isAgent ? [] : [api.get<Solicitation[]>("/solicitacoes").then((r) => setSolicitacoes(r.data))]),
+      ...(can.viewProjectStatement(activeRole)
+        ? [api.get<Project[]>("/projetos").then((r) => setProjetos(r.data.filter((p) => p.saldo !== undefined)))]
+        : []),
+    ]).finally(() => setLoading(false));
+  }, [activeRole, isAgent]);
 
-  const isBlocked = useMemo(
-    () => myTrips(solicitacoes, user?.id).some((d: any) => isReportOverdue(d.report)),
-    [solicitacoes, user],
-  );
+  const stats = useMemo(() => {
+    const active = solicitacoes.filter((s) => s.status !== "EXCLUIDA");
+    return {
+      minhaAcao: active.filter((s) => solicitationActions(s, user, activeRole).length > 0).length,
+      devolvidas: active.filter((s) => s.status === "PENDENTE_CORRECAO").length,
+      emAndamento: active.filter((s) => !["APROVADA", "CONCLUIDA"].includes(s.status)).length,
+      relatoriosParaConferir: relatorios.filter((r) => reportActions(r, user, activeRole).length > 0).length,
+      meusPendentes: relatorios.filter((r) => r.detail.agentId === user?.id && pendingReport(r)),
+      // Só os projetos cujo saldo o perfil pode ver (a API omite os demais)
+      saldoTotal: projetos.reduce((acc, p) => acc + Number(p.saldo ?? 0), 0),
+      negativos: projetos.filter((p) => p.saldo !== undefined && Number(p.saldo) < 0).length,
+    };
+  }, [solicitacoes, relatorios, projetos, user, activeRole]);
 
-  const recentSolicitations = useMemo(() => solicitacoes.slice(0, 5), [solicitacoes]);
+  const atrasados = stats.meusPendentes.filter((r) => new Date(r.prazoLimite) < new Date());
+  const firstName = (user?.name || "").split(" ")[0];
 
-  // 👇 NOVA TRAVA DE SEGURANÇA À PROVA DE FALHAS
-  // Se ele NÃO for solicitante E NÃO for do grupo de gestão, ele é um Agente simples!
-  const isSimpleAgent =
-    !user?.isSolicitant &&
-    !user?.roles?.some((r: string) =>
-      ["ADMIN", "FINANCEIRO", "DIRECAO", "COORDENACAO"].includes(r),
-    );
-
-  // Tela SUPER LIMPA para o Agente
-  if (isSimpleAgent) {
+  if (isAgent) {
     return (
-      <div className="flex flex-col items-center justify-center h-[70vh] text-center animate-in fade-in duration-500">
-        <h2 className="text-4xl font-black text-slate-300 mb-3">
-          Bem-vindo, {user?.name || "Agente"}!
-        </h2>
-        <p className="text-slate-500 font-medium max-w-sm">
-          Você está no seu painel de Agente. Utilize o menu lateral para
-          verificar seus relatórios de viagem ou atualizar seu perfil
-          operacional.
+      <div className="mx-auto max-w-3xl py-4 sm:py-10">
+        <p className="eyebrow">Perfil Agente</p>
+        <h1 className="mt-2 font-display text-3xl font-semibold tracking-tight text-ink-950 sm:text-4xl">Olá, {firstName || "agente"}.</h1>
+        <p className="mt-3 max-w-xl text-[15px] leading-relaxed text-ink-600">
+          Envie os documentos das suas viagens em até 5 dias após o retorno e acompanhe a conferência pela coordenação e pela FADEX.
         </p>
+        {atrasados.length > 0 && (
+          <Alert tone="danger" title="Relatórios em atraso" className="mt-6">
+            Você tem {atrasados.length} relatório(s) com prazo vencido e não poderá ser incluído em novas viagens até regularizar.
+          </Alert>
+        )}
+        <div className="mt-8 grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <QuickLink
+            to="/app/relatorios"
+            icon={<FileCheck size={20} />}
+            title={`Relatórios de viagem${stats.meusPendentes.length ? ` (${stats.meusPendentes.length} pendente${stats.meusPendentes.length > 1 ? "s" : ""})` : ""}`}
+            description="Envie documentos e acompanhe a conferência."
+          />
+          <QuickLink to="/app/perfil" icon={<User size={20} />} title="Meu perfil" description="Mantenha contato e dados bancários atualizados." />
+          <QuickLink to="/app/erros-frequentes" icon={<HelpCircle size={20} />} title="Erros frequentes" description="Veja os motivos mais comuns de devolução e como evitá-los." />
+        </div>
       </div>
     );
   }
 
-  // O resto do código só aparece para a Gestão / Solicitantes
+  const recent = solicitacoes.filter((s) => s.status !== "EXCLUIDA").slice(0, 5);
+
   return (
-    <div className="space-y-8 animate-in fade-in duration-500">
-      <header>
-        <h2 className="text-3xl font-black text-slate-900">
-          Painel de Controle
-        </h2>
-        <p className="text-slate-500 text-sm">
-          Bem-vindo, {user?.name}{" "}
-          <span className="font-bold">({activeRole || user?.roles?.[0]})</span>
+    <div className="space-y-6">
+      <header className="mb-2 flex flex-col gap-1 sm:mb-4">
+        <p className="eyebrow">Perfil {roleLabel(activeRole)}</p>
+        <h1 className="font-display text-[1.75rem] font-semibold tracking-tight text-ink-950 sm:text-3xl">Olá, {firstName || "bem-vindo"}.</h1>
+        <p className="text-[15px] text-ink-600">
+          {activeRole === "COORDENACAO" ? "Solicitações e relatórios de viagem do seu curso." : "Resumo das solicitações de diárias e passagens."}
         </p>
       </header>
 
-      {/* Cards de Estatísticas */}
-      <DynamicStatsCards solicitacoes={solicitacoes} projetos={projetos} />
-
-      {/* Alerta de Bloqueio */}
-      {isBlocked && (
-        <div className="bg-red-600 text-white p-6 rounded-3xl flex gap-6 items-center shadow-lg shadow-red-200">
-          <AlertCircle className="w-10 h-10 shrink-0" />
-          <div className="flex-1">
-            <h4 className="font-black text-lg">Bloqueio por Inadimplência</h4>
-            <p className="text-sm opacity-90" >
-              Você possui relatórios de viagem pendentes. Novas solicitações estão suspensas até a regularização.
-            </p>
-          </div>
+      {loading ? (
+        <LoadingBlock />
+      ) : (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          {["DIRECAO", "FINANCEIRO", "ADMIN"].includes(activeRole) && (
+            <StatTile icon={<Clock size={18} />} label="Aguardando seu aval" value={stats.minhaAcao} hint="Solicitações na sua etapa" to="/app/solicitacoes" />
+          )}
+          {activeRole === "COORDENACAO" && (
+            <StatTile
+              icon={<AlertTriangle size={18} />}
+              label="Devolvidas para correção"
+              value={stats.devolvidas}
+              hint="Corrija para seguirem ao Financeiro"
+              to="/app/solicitacoes"
+              emphasis={stats.devolvidas > 0 ? "danger" : undefined}
+            />
+          )}
+          {["COORDENACAO", "FADEX", "ADMIN"].includes(activeRole) && (
+            <StatTile icon={<FileCheck size={18} />} label="Relatórios para conferir" value={stats.relatoriosParaConferir} hint="Enviados pelos agentes" to="/app/relatorios" />
+          )}
+          {activeRole !== "FADEX" && (
+            <StatTile icon={<CheckCircle size={18} />} label="Em andamento" value={stats.emAndamento} hint="Solicitações ainda não aprovadas" to="/app/solicitacoes" />
+          )}
+          {can.viewProjectStatement(activeRole) && projetos.length > 0 && (
+            <StatTile
+              icon={<Wallet size={18} />}
+              label="Saldo geral dos projetos"
+              value={formatCurrency(stats.saldoTotal)}
+              hint={stats.negativos ? `${stats.negativos} projeto(s) com saldo negativo` : `${projetos.length} projeto(s)`}
+              to="/app/cadastros/projetos"
+              emphasis={stats.negativos ? "danger" : undefined}
+            />
+          )}
         </div>
       )}
 
-      {/* Ações Rápidas */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 bg-white rounded-3xl border border-slate-200 overflow-hidden">
-          <div className="p-6 border-b border-slate-100">
-            <h3 className="font-black text-slate-800 flex items-center gap-2">
-              <FileText className="w-4 h-4" /> Últimas Solicitações
-            </h3>
-          </div>
-          <div className="p-6">
-            {recentSolicitations.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-8 text-slate-400 gap-2">
-                <FileText size={32} className="opacity-20" />
-                <p className="text-sm">Nenhuma solicitação recente.</p>
-              </div>
-            ) : (
-              recentSolicitations.map((s: any) => (
-                <div
-                  key={s.id}
-                  className="flex justify-between items-center py-3 border-b border-slate-50 last:border-0">
-                  <div className="flex items-center gap-3">
-                    <p className="font-bold text-slate-800">#{s.id}</p>
-                    <p className="text-xs text-slate-400">{s.destino}</p>
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+        <Card className={cn(can.createSolicitation(user, activeRole) ? "lg:col-span-2" : "lg:col-span-3")}>
+          <CardHeader
+            icon={<FileText size={18} />}
+            title="Últimas solicitações"
+            actions={
+              <Link to="/app/solicitacoes" className={buttonStyles({ variant: "ghost", size: "sm" })}>
+                Ver todas <ArrowRight size={15} aria-hidden />
+              </Link>
+            }
+          />
+          {loading ? (
+            <LoadingBlock />
+          ) : recent.length === 0 ? (
+            <EmptyState title="Nenhuma solicitação recente." />
+          ) : (
+            <ul className="divide-y divide-ink-100">
+              {recent.map((s) => (
+                <li key={s.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 py-3.5 sm:px-6">
+                  <div className="flex min-w-0 items-baseline gap-3">
+                    <span className="tabular w-12 shrink-0 text-sm font-semibold text-ink-500">#{s.id}</span>
+                    <div className="min-w-0">
+                      <p className="truncate font-medium text-ink-900">
+                        {s.origem} <span className="text-ink-400">→</span> {s.destino}
+                      </p>
+                      <p className="text-xs text-ink-500">
+                        Ida em {formatDate(s.dataIda)}
+                        {s.course && ` · ${s.course.nome}`}
+                      </p>
+                    </div>
                   </div>
-                  <span className="text-xs font-bold bg-blue-100 text-blue-700 px-2 py-1 rounded-full">
-                    {s.status?.replace(/_/g, " ")}
-                  </span>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
+                  <StatusBadge status={s.status} />
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
 
-        {/* Card de Solicitar Nova Viagem - Só aparece se for solicitante */}
-        {user?.isSolicitant && (
-          <div className="bg-slate-900 rounded-3xl p-8 text-white flex flex-col justify-between shadow-2xl shadow-slate-400/20">
-            <div>
-              <div className="bg-blue-600 w-fit p-3 rounded-2xl mb-6 shadow-lg shadow-blue-900/50">
-                <Plus />
-              </div>
-              <h3 className="text-2xl font-black">Nova Viagem?</h3>
-              <p className="text-slate-400 text-sm mt-2">
-                Clique abaixo para iniciar o fluxo de solicitação de diárias.
+        {can.createSolicitation(user, activeRole) && (
+          <Card className="relative flex flex-col justify-between overflow-hidden border-brand-800 bg-brand-900 p-6 text-brand-50">
+            <div aria-hidden className="pointer-events-none absolute -bottom-20 -right-20 h-56 w-56 rounded-full border border-white/10" />
+            <div className="relative">
+              <p className="text-xs font-semibold uppercase tracking-[0.12em] text-accent-300">Nova viagem</p>
+              <h2 className="mt-2 font-display text-2xl font-semibold leading-snug text-white">Solicitar diárias</h2>
+              <p className="mt-2 text-sm leading-relaxed text-brand-200">
+                Informe rota, datas, projeto e agentes. A solicitação segue para o aval da Direção e, depois, do Financeiro.
               </p>
             </div>
-
             <Link
               to="/app/solicitacoes/nova"
-              className={`mt-8 w-full py-4 rounded-2xl font-black flex items-center justify-center gap-2 transition-all ${
-                isBlocked
-                  ? "bg-slate-800 text-slate-500 cursor-not-allowed"
-                  : "bg-white text-slate-900 hover:bg-blue-600 hover:text-white"
-              }`}
-              onClick={(e) => isBlocked && e.preventDefault()}>
-              {isBlocked ? <Lock size={16} /> : <Plus size={16} />}
-              {isBlocked ? "Bloqueado" : "Solicitar Diária"}
+              className="relative mt-8 inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-white px-4 text-sm font-semibold text-brand-900 transition-colors hover:bg-accent-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-300 focus-visible:ring-offset-2 focus-visible:ring-offset-brand-900">
+              <Plus size={16} aria-hidden /> Nova solicitação
             </Link>
-          </div>
+          </Card>
         )}
       </div>
     </div>

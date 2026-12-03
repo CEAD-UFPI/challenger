@@ -1,38 +1,59 @@
-import { useState, useEffect } from "react";
+import { Link as LinkIcon, Plus, Trash2, UserCog } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
+import {
+  Alert,
+  Button,
+  Card,
+  CardBody,
+  CardHeader,
+  EmptyState,
+  Field,
+  LoadingBlock,
+  PageHeader,
+  Select,
+  confirmDialog,
+  toast,
+} from "../../components/ui";
+import { apiError, initials, personName } from "../../lib/utils";
 import api from "../../services/api";
-import { UserCog, Plus, Trash2, Link as LinkIcon } from "lucide-react";
+import type { Course, Solicitant, UserRecord } from "../../types";
+
+interface LinkForm {
+  userId: string;
+  courseId: string;
+}
 
 export default function Solicitants() {
-  const [solicitants, setSolicitants] = useState<any[]>([]);
-  const [users, setUsers] = useState<any[]>([]);
-  const [courses, setCourses] = useState<any[]>([]);
-  const { register, handleSubmit, reset } = useForm();
+  const [solicitants, setSolicitants] = useState<Solicitant[]>([]);
+  const [users, setUsers] = useState<UserRecord[]>([]);
+  const [courses, setCourses] = useState<Course[]>([]);
+  const [listLoading, setListLoading] = useState(true);
+  const { register, handleSubmit, reset } = useForm<LinkForm>();
   const [loading, setLoading] = useState(false);
 
-  // Carrega os dados iniciais
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     try {
       const [sData, uData, cData] = await Promise.all([
-        api.get("/solicitantes").catch(() => ({ data: [] })), // Evita quebrar se a rota não existir
-        api.get("/users"),
-        api.get("/cursos"),
+        api.get<Solicitant[]>("/solicitantes").catch(() => ({ data: [] as Solicitant[] })),
+        api.get<UserRecord[]>("/users"),
+        api.get<Course[]>("/cursos"),
       ]);
       setSolicitants(sData.data);
       setUsers(uData.data);
       setCourses(cData.data);
     } catch (err) {
-      console.error("Erro ao carregar dados", err);
-      alert("Erro ao carregar listas. Verifique se o backend está rodando.");
+      toast.error("Erro ao carregar listas.", apiError(err, "Verifique se o servidor está disponível."));
+    } finally {
+      setListLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     loadData();
-  }, []);
+  }, [loadData]);
 
-  // Salvar novo vínculo
-  const onSubmit = async (data: any) => {
+  const onSubmit = async (data: LinkForm) => {
     setLoading(true);
     try {
       await api.post("/solicitantes", {
@@ -40,145 +61,125 @@ export default function Solicitants() {
         courseId: Number(data.courseId),
       });
       reset();
+      toast.success("Coordenação vinculada.", "O usuário já pode alternar para o perfil Coordenação.");
       loadData();
     } catch (e) {
-      alert("Erro: Verifique se este vínculo já não existe.");
+      toast.error("Não foi possível vincular.", apiError(e, "Cada usuário pode coordenar apenas um curso."));
     } finally {
       setLoading(false);
     }
   };
 
-  // Deletar vínculo
-  const handleDelete = async (id: number) => {
-    if (confirm("Remover este vínculo de solicitante?")) {
-      try {
-        await api.delete(`/solicitantes/${id}`);
-        loadData();
-      } catch (e) {
-        alert("Erro ao deletar.");
-      }
+  const handleDelete = async (s: Solicitant) => {
+    const ok = await confirmDialog({
+      title: "Remover esta coordenação?",
+      description: `${personName(s.user)} perderá o perfil Coordenação de ${s.course?.nome ?? "este curso"} e não poderá mais criar solicitações nem conferir relatórios por ele.`,
+      confirmLabel: "Remover",
+      tone: "danger",
+    });
+    if (!ok) return;
+    try {
+      await api.delete(`/solicitantes/${s.id}`);
+      toast.success("Coordenação removida.");
+      loadData();
+    } catch (e) {
+      toast.error("Erro ao remover.", apiError(e, "Tente novamente."));
     }
   };
 
-  return (
-    <div className="space-y-6 animate-in fade-in">
-      <div className="flex items-center gap-4 mb-6">
-        <div className="bg-orange-500 p-3 rounded-2xl text-white shadow-lg">
-          <UserCog size={28} />
-        </div>
-        <h1 className="text-2xl font-black text-slate-900">
-          Solicitantes de Curso
-        </h1>
-      </div>
+  const linked = new Set(solicitants.map((s) => s.userId));
+  const availableUsers = users.filter((u) => !linked.has(u.id) && u.status !== "BLOQUEADO");
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-        {/* Formulário */}
-        <div className="lg:col-span-1">
-          <form
-            onSubmit={handleSubmit(onSubmit)}
-            className="bg-white p-6 rounded-3xl shadow-sm border border-slate-200 sticky top-6">
-            <h3 className="text-sm font-black text-slate-400 uppercase tracking-widest mb-4">
-              Vincular Responsável
-            </h3>
-            <div className="space-y-4">
-              <div>
-                <label className="text-xs font-bold text-slate-500 uppercase ml-1">
-                  Usuário
-                </label>
-                <select
-                  {...register("userId")}
-                  required
-                  className="w-full mt-2 p-3 bg-slate-50 rounded-xl border border-slate-200">
-                  <option value="">Selecione o Usuário...</option>
-                  {users.map((u) => (
+  return (
+    <>
+      <PageHeader
+        eyebrow="Cadastros"
+        title="Coordenações"
+        description="Vínculo entre o coordenador e o curso que ele coordena."
+        icon={<UserCog size={22} />}
+      />
+
+      <Alert tone="info" className="mb-6">
+        Vincular um usuário a um curso habilita para ele o perfil <strong>Coordenação</strong> daquele curso: criar
+        solicitações de viagem e conferir os relatórios dos agentes do curso. Cada usuário coordena apenas um curso; para
+        trocar, remova o vínculo atual e crie outro.
+      </Alert>
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+        <Card className="h-fit lg:sticky lg:top-6">
+          <form onSubmit={handleSubmit(onSubmit)}>
+            <CardHeader title="Nova coordenação" />
+            <CardBody className="space-y-4">
+              <Field label="Coordenador(a)" required hint="Só aparecem usuários que ainda não coordenam um curso.">
+                <Select {...register("userId")} required>
+                  <option value="">Selecione o usuário...</option>
+                  {availableUsers.map((u) => (
                     <option key={u.id} value={u.id}>
-                      {u.firstName} {u.lastName}
+                      {personName(u)}
                     </option>
                   ))}
-                </select>
+                </Select>
+              </Field>
+              <div className="flex justify-center text-ink-300" aria-hidden>
+                <LinkIcon size={18} />
               </div>
-
-              <div className="flex justify-center text-slate-300">
-                <LinkIcon size={20} />
-              </div>
-
-              <div>
-                <label className="text-xs font-bold text-slate-500 uppercase ml-1">
-                  Curso / Departamento
-                </label>
-                <select
-                  {...register("courseId")}
-                  required
-                  className="w-full mt-2 p-3 bg-slate-50 rounded-xl border border-slate-200">
-                  <option value="">Selecione o Curso...</option>
+              <Field label="Curso coordenado" required>
+                <Select {...register("courseId")} required>
+                  <option value="">Selecione o curso...</option>
                   {courses.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.nome}
                     </option>
                   ))}
-                </select>
-              </div>
-
-              <button
-                disabled={loading}
-                className="w-full bg-slate-900 text-white font-bold py-4 rounded-2xl hover:bg-orange-500 transition-all flex justify-center gap-2 shadow-xl">
-                {loading ? (
-                  "Vinculando..."
-                ) : (
-                  <>
-                    <Plus size={20} /> Vincular
-                  </>
-                )}
-              </button>
-            </div>
+                </Select>
+              </Field>
+              <Button type="submit" loading={loading} icon={<Plus size={16} />} className="w-full">
+                {loading ? "Vinculando..." : "Vincular coordenação"}
+              </Button>
+            </CardBody>
           </form>
-        </div>
+        </Card>
 
-        {/* Lista */}
-        <div className="lg:col-span-2">
-          <div className="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden">
-            <div className="p-4 bg-slate-50 border-b border-slate-100 flex justify-between">
-              <span className="font-bold text-xs text-slate-400 uppercase tracking-widest">
-                Vínculos Ativos
-              </span>
-            </div>
-            <div className="divide-y divide-slate-100">
+        <Card className="lg:col-span-2">
+          <CardHeader
+            title="Coordenações ativas"
+            description={listLoading ? undefined : `${solicitants.length} coordenação(ões)`}
+          />
+          {listLoading ? (
+            <LoadingBlock />
+          ) : solicitants.length === 0 ? (
+            <EmptyState title="Nenhuma coordenação vinculada." />
+          ) : (
+            <ul className="divide-y divide-ink-100">
               {solicitants.map((s) => (
-                <div
-                  key={s.id}
-                  className="p-4 flex items-center justify-between hover:bg-slate-50 transition-colors group">
-                  <div className="flex items-center gap-4">
-                    <div className="w-10 h-10 rounded-full bg-orange-100 text-orange-600 flex items-center justify-center font-bold text-sm">
-                      {s.user?.firstName?.[0]}
-                    </div>
-                    <div>
-                      <p className="font-bold text-slate-800">
-                        {s.user?.firstName} {s.user?.lastName}
+                <li key={s.id} className="flex items-center justify-between gap-3 px-5 py-3.5 hover:bg-ink-25 sm:px-6">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span
+                      aria-hidden
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-brand-50 text-xs font-bold text-brand-800">
+                      {initials(personName(s.user))}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="truncate font-medium text-ink-900">
+                        {personName(s.user)}
                       </p>
-                      <p className="text-xs text-slate-500 font-medium">
-                        Responsável por:{" "}
-                        <span className="text-orange-600">
-                          {s.course?.nome}
-                        </span>
-                      </p>
+                      <p className="truncate text-sm text-ink-500">Coordena {s.course?.nome ?? "—"}</p>
                     </div>
                   </div>
-                  <button
-                    onClick={() => handleDelete(s.id)}
-                    className="text-slate-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-all p-2">
-                    <Trash2 size={18} />
-                  </button>
-                </div>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    onClick={() => handleDelete(s)}
+                    aria-label={`Remover coordenação de ${personName(s.user)}`}
+                    className="shrink-0 text-ink-500 hover:bg-red-50 hover:text-red-700">
+                    <Trash2 size={16} />
+                  </Button>
+                </li>
               ))}
-              {solicitants.length === 0 && (
-                <div className="p-8 text-center text-slate-400">
-                  Nenhum solicitante vinculado.
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
+            </ul>
+          )}
+        </Card>
       </div>
-    </div>
+    </>
   );
 }

@@ -9,12 +9,36 @@ export const catalogRouter = Router();
 
 const adminGuard = requireRoles(["ADMIN", "FINANCEIRO"]);
 const text = (label: string) => z.string().trim().min(1, `Informe ${label}`);
+const bool = z.union([z.boolean(), z.enum(["true", "false"]).transform((v) => v === "true")]);
 
 // Cadastros simples: listagem para qualquer usuário logado; escrita só para gestão
 const simpleCatalogs = [
   { path: "bancos", model: prisma.bank, schema: z.object({ nome: text("o nome") }), order: "nome" },
   { path: "cursos", model: prisma.course, schema: z.object({ nome: text("o nome") }), order: "nome" },
-  { path: "destinos", model: prisma.destination, schema: z.object({ nome: text("o destino") }), order: "nome" },
+  // Polos: são as origens e os destinos das viagens
+  { path: "destinos", model: prisma.destination, schema: z.object({ nome: text("o polo") }), order: "nome" },
+  {
+    path: "cargos",
+    model: prisma.cargo,
+    schema: z.object({
+      nome: text("o cargo"),
+      // Pode ser incluído em solicitações de qualquer curso?
+      qualquerCurso: bool.optional(),
+    }),
+    order: "nome",
+  },
+  {
+    path: "tipos-erro",
+    model: prisma.tipoErro,
+    schema: z.object({
+      nome: text("o tipo de erro"),
+      aplicaA: z.enum(["SOLICITACAO", "RELATORIO", "AMBOS"]).optional(),
+      orientacao: z.string().trim().max(2000).nullish(),
+      // Tipos já usados não podem ser excluídos (histórico): desative-os
+      ativo: bool.optional(),
+    }),
+    order: "nome",
+  },
   { path: "objetivos", model: prisma.solicitationObjective, schema: z.object({ objetivo: text("o objetivo") }), order: "objetivo" },
   {
     path: "tipos-diaria",
