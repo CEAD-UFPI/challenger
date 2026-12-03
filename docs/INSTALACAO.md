@@ -53,7 +53,49 @@ Os passos que ainda faltam na .242 (firewall e backup do banco) estão nos passo
 
 ---
 
-## Parte B — Aplicação (10.42.90.243)
+## Parte B (Docker) — Instalação em produção ✅ forma usada em challenger.cead.ufpi.br
+
+Dispensa `sudo`, Node e Nginx no host: basta o usuário estar no grupo `docker`.
+
+```
+ Navegador ──HTTPS──▶ Nginx Proxy Manager (10.42.2.37, certificado Let's Encrypt)
+                         └──HTTP──▶ 10.42.90.243:80  container web (Nginx + frontend)
+                                                       └── /api → container api (Node :3000)
+                                                                   └── PostgreSQL 10.42.90.242:5433
+```
+
+Na 10.42.90.243:
+
+```
+git clone --branch feat/upgrade-producao https://github.com/CEAD-UFPI/challenger.git ~/challenger
+cd ~/challenger/deploy/app
+cp .env.example .env
+chmod 600 .env
+nano .env
+```
+
+No `.env`: senha do `cead_app` na `DATABASE_URL`, `JWT_SECRET` (gere com `openssl rand -hex 48`) e, quando houver, o SMTP.
+
+```
+docker compose up -d --build
+docker compose ps
+docker compose exec -e SEED_ADMIN_PASSWORD='SENHA-FORTE' api npx prisma db seed
+```
+
+- As migrations rodam sozinhas a cada subida do container `api`.
+- O seed cria cursos/cargos/catálogos iniciais e o `admin@ufpi.edu.br` com a senha informada — troque-a no 1º acesso.
+- No NPM, o Proxy Host `challenger.cead.ufpi.br` deve apontar para `http://10.42.90.243:80`.
+- O `nginx.conf` só confia no `X-Forwarded-For` vindo de 10.42.2.37; se o NPM mudar de IP, ajuste `set_real_ip_from`.
+- Comprovantes ficam no volume `challenger_uploads` — inclua no backup:
+  `docker run --rm -v challenger_uploads:/u -v ~/backups:/b alpine tar czf /b/uploads-$(date +%F).tgz -C /u .`
+
+Atualizar: `cd ~/challenger && git pull && cd deploy/app && docker compose up -d --build`
+
+Logs: `docker compose logs -f api`
+
+---
+
+## Parte B — Aplicação (10.42.90.243) — alternativa com PM2 + Nginx no host
 
 Todos os comandos abaixo são executados **na 10.42.90.243**, com um usuário que tenha `sudo` (ex.: `cead`), salvo indicação em contrário.
 
