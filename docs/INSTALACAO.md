@@ -53,18 +53,28 @@ Os passos que ainda faltam na .242 (firewall e backup do banco) estão nos passo
 
 ---
 
-## Parte B (Docker) — Instalação em produção ✅ forma usada em challenger.cead.ufpi.br
+## Produção com Docker — tudo em 10.42.2.56 ✅ forma usada em challenger.cead.ufpi.br
 
-Dispensa `sudo`, Node e Nginx no host: basta o usuário estar no grupo `docker`.
+Banco, API e frontend rodam em containers na mesma máquina; o HTTPS fica no Nginx Proxy Manager.
 
 ```
- Navegador ──HTTPS──▶ Nginx Proxy Manager (10.42.2.37, certificado Let's Encrypt)
-                         └──HTTP──▶ 10.42.90.243:80  container web (Nginx + frontend)
-                                                       └── /api → container api (Node :3000)
-                                                                   └── PostgreSQL 10.42.90.242:5433
+ Navegador ──HTTPS──▶ Nginx Proxy Manager (10.42.2.37, Let's Encrypt)
+                         └──HTTP──▶ 10.42.2.56:80  container web (Nginx + frontend)
+                                                     └── /api → container api (Node :3000)
+                                                                 └── container db (PostgreSQL 15, sem porta exposta)
 ```
 
-Na 10.42.90.243:
+### 1. Preparar a máquina (uma vez, com sudo)
+
+```
+sudo apt-get update
+sudo apt-get install -y docker.io docker-compose-v2 git
+sudo usermod -aG docker cead
+```
+
+Saia e entre de novo no SSH para o grupo `docker` valer.
+
+### 2. Código e configuração
 
 ```
 git clone --branch feat/upgrade-producao https://github.com/CEAD-UFPI/challenger.git ~/challenger
@@ -74,7 +84,9 @@ chmod 600 .env
 nano .env
 ```
 
-No `.env`: senha do `cead_app` na `DATABASE_URL`, `JWT_SECRET` (gere com `openssl rand -hex 48`) e, quando houver, o SMTP.
+Preencha `POSTGRES_PASSWORD` (`openssl rand -hex 24`), `JWT_SECRET` (`openssl rand -hex 48`) e, quando houver, o SMTP.
+
+### 3. Subir e criar o administrador
 
 ```
 docker compose up -d --build
@@ -83,15 +95,24 @@ docker compose exec -e SEED_ADMIN_PASSWORD='SENHA-FORTE' api npx prisma db seed
 ```
 
 - As migrations rodam sozinhas a cada subida do container `api`.
-- O seed cria cursos/cargos/catálogos iniciais e o `admin@ufpi.edu.br` com a senha informada — troque-a no 1º acesso.
-- No NPM, o Proxy Host `challenger.cead.ufpi.br` deve apontar para `http://10.42.90.243:80`.
+- O seed cria os catálogos iniciais e o `admin@ufpi.edu.br` com a senha informada; troque-a no 1º acesso.
+- No NPM, o Proxy Host `challenger.cead.ufpi.br` aponta para `http://10.42.2.56:80`.
 - O `nginx.conf` só confia no `X-Forwarded-For` vindo de 10.42.2.37; se o NPM mudar de IP, ajuste `set_real_ip_from`.
-- Comprovantes ficam no volume `challenger_uploads` — inclua no backup:
-  `docker run --rm -v challenger_uploads:/u -v ~/backups:/b alpine tar czf /b/uploads-$(date +%F).tgz -C /u .`
 
-Atualizar: `cd ~/challenger && git pull && cd deploy/app && docker compose up -d --build`
+### Backup
 
-Logs: `docker compose logs -f api`
+```
+mkdir -p ~/backups
+docker compose -f ~/challenger/deploy/app/docker-compose.yml exec -T db pg_dump -U cead_app -Fc cead_db > ~/backups/cead_db-$(date +%F).dump
+docker run --rm -v challenger_uploads:/u -v ~/backups:/b alpine tar czf /b/uploads-$(date +%F).tgz -C /u .
+```
+
+Restaurar o banco: `docker compose exec -T db pg_restore -U cead_app -d cead_db --clean < arquivo.dump`
+
+### Operação
+
+- Atualizar: `cd ~/challenger && git pull && cd deploy/app && docker compose up -d --build`
+- Logs: `docker compose logs -f api`
 
 ---
 

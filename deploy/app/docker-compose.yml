@@ -1,25 +1,48 @@
-# Aplicação Challenger — servidor 10.42.90.243 (veja docs/INSTALACAO.md, "Instalação com Docker").
-# O .env ao lado deste arquivo (fora do git) traz DATABASE_URL, JWT_SECRET etc.
+# Challenger — banco, API e frontend numa só máquina (10.42.2.56).
+# O HTTPS fica no Nginx Proxy Manager (10.42.2.37), que encaminha para a porta 80 daqui.
+# O .env ao lado deste arquivo (fora do git) traz POSTGRES_PASSWORD, JWT_SECRET etc.
 #   docker compose up -d --build
 name: challenger
 
 services:
+  db:
+    image: postgres:15-alpine
+    container_name: challenger_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: cead_app
+      POSTGRES_DB: cead_db
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}
+    # Sem porta publicada: só a API (rede interna do compose) acessa o banco
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cead_app -d cead_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging: &logging
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
   api:
     build: ../../back
     image: challenger-api
     container_name: challenger_api
     restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
     env_file: .env
     environment:
+      DATABASE_URL: postgresql://cead_app:${POSTGRES_PASSWORD}@db:5432/cead_db?schema=public
       NODE_ENV: production
       PORT: 3000
       UPLOAD_DIR: /app/uploads
       TRUST_PROXY: 1
     volumes:
       - uploads:/app/uploads
-    logging: &logging
-      driver: json-file
-      options: { max-size: "10m", max-file: "5" }
+    logging: *logging
 
   web:
     build: ../../front
@@ -36,6 +59,8 @@ services:
     logging: *logging
 
 volumes:
+  pgdata:
+    name: challenger_pgdata
   # Comprovantes dos relatórios de viagem — incluir no backup!
   uploads:
     name: challenger_uploads
