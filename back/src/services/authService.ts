@@ -112,3 +112,12 @@ export const verifyOneTimeToken = async (token: string, type: OneTimeTokenType) 
   }
   return user;
 };
+
+export const uniqueUsername = async (base: string) => {
+  const clean = base.toLowerCase().replace(/[^a-z0-9._-]/g, "") || "usuario";
+  let candidate = clean;
+  for (let i = 1; await prisma.user.findUnique({ where: { username: candidate } }); i++) {
+    candidate = `${clean}${i}`;
+  }
+  return candidate;
+};

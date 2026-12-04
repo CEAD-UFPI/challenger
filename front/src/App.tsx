@@ -6,6 +6,7 @@ import GenericCadastro from "./components/GenericCadastro";
 import Layout from "./components/Layout";
 import { ConfirmHost, Toaster } from "./components/ui";
 import Agents from "./pages/Cadastros/Agents";
+import Cadastro from "./pages/Cadastro";
 import CompleteProfile from "./pages/Cadastros/CompleteProfile";
 import DailyValues from "./pages/Cadastros/DailyValues";
 import Profile from "./pages/Cadastros/Profile";
@@ -44,6 +45,7 @@ export default function App() {
     <BrowserRouter>
       <Routes>
         <Route path="/" element={<Login />} />
+        <Route path="/cadastro" element={<Cadastro />} />
         <Route path="/reset-password" element={<ResetPassword />} />
         <Route path="/completar-registo" element={<CompleteProfile />} />
         <Route

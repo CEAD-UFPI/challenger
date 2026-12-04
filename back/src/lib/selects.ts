@@ -32,6 +32,8 @@ export const userPaymentSelect = {
 // Cadastro completo (sem hash de senha nem versão de sessão) — o próprio usuário e quem o gerencia
 export const userDetailSelect = {
   ...userPaymentSelect,
+  liberadoEm: true,
+  liberadoPor: { select: { id: true, firstName: true, lastName: true, nomeSocial: true } },
   rg: true,
   orgaoExpeditor: true,
   dataNascimento: true,

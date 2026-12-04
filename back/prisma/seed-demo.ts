@@ -128,7 +128,7 @@ async function seedUsers({ cursos, cargos, bancos }: Catalogs) {
       curso?: string;
       cargo?: string;
       coordena?: string;
-      status?: "ATIVO" | "PENDENTE" | "BLOQUEADO";
+      status?: "ATIVO" | "PENDENTE" | "AGUARDANDO_LIBERACAO" | "BLOQUEADO";
       cidade?: string;
     } = {},
   ) => {
@@ -187,6 +187,9 @@ async function seedUsers({ cursos, cargos, bancos }: Catalogs) {
   await add("isabel", "isabel.polo@ufpi.edu.br", "Isabel Teixeira", { cargo: "COORDENADOR DE POLO", cidade: "Picos" });
   await add("pendente", "joao.novo@ufpi.edu.br", "João Pedro Novo", { curso: "HISTÓRIA", cargo: "TUTOR", status: "PENDENTE" });
   await add("bloqueado", "karina.ex@ufpi.edu.br", "Karina Souza", { curso: "COMPUTAÇÃO", cargo: "TUTOR", status: "BLOQUEADO" });
+  // Autocadastros aguardando a chancela (Coordenação de História / gestão)
+  await add("autoH", "lucas.auto@ufpi.edu.br", "Lucas Ferreira", { curso: "HISTÓRIA", cargo: "TUTOR", status: "AGUARDANDO_LIBERACAO" });
+  await add("autoSem", "marina.auto@ufpi.edu.br", "Marina Lopes", { status: "AGUARDANDO_LIBERACAO" });
 
   return users;
 }

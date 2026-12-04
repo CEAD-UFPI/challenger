@@ -53,6 +53,7 @@ enum State {
 
 enum UserStatus {
   PENDENTE // Convite enviado, senha ainda não definida
+  AGUARDANDO_LIBERACAO // Autocadastro: aguarda a chancela da coordenação do curso ou da gestão
   ATIVO
   BLOQUEADO
 }
@@ -146,6 +147,12 @@ model User {
   status         UserStatus @default(PENDENTE)
   // Incrementado ao trocar senha ou bloquear: invalida as sessões abertas
   sessionVersion Int        @default(0)
+
+  // Chancela do autocadastro: quem liberou o acesso e quando
+  liberadoPor       User?     @relation("LiberacaoAcesso", fields: [liberadoPorId], references: [id], onDelete: SetNull)
+  liberadoPorId     Int?
+  liberadoEm        DateTime?
+  usuariosLiberados User[]    @relation("LiberacaoAcesso")
 
   // --- VÍNCULO COM O CURSO (Departamento) ---
   course   Course? @relation("UserCourse", fields: [courseId], references: [id])

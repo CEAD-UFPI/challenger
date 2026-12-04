@@ -37,7 +37,9 @@ import {
   personName,
   roleLabel,
   scrollToTop,
+  validateCPF,
 } from "../../lib/utils";
+import PendingSignups from "../../components/PendingSignups";
 import api from "../../services/api";
 import { useAuthStore } from "../../store/authStore";
 import type { Bank, Cargo, Course, Role, TravelReport, UserRecord } from "../../types";
@@ -56,21 +58,6 @@ interface AgentForm {
   conta: string;
 }
 
-const validateCPF = (raw: string) => {
-  const cpf = raw.replace(/[^\d]+/g, "");
-  if (cpf.length !== 11 || /^(\d)\1{10}$/.test(cpf)) return false;
-  let add = 0;
-  for (let i = 0; i < 9; i++) add += parseInt(cpf.charAt(i)) * (10 - i);
-  let rev = 11 - (add % 11);
-  if (rev === 10 || rev === 11) rev = 0;
-  if (rev !== parseInt(cpf.charAt(9))) return false;
-  add = 0;
-  for (let i = 0; i < 10; i++) add += parseInt(cpf.charAt(i)) * (11 - i);
-  rev = 11 - (add % 11);
-  if (rev === 10 || rev === 11) rev = 0;
-  return rev === parseInt(cpf.charAt(10));
-};
-
 // Todo usuário é Agente (implícito); estes são os perfis adicionais que o administrador concede
 const EXTRA_ROLES: { value: Role; label: string }[] = [
   { value: "COORDENACAO", label: "Coordenação" },
@@ -87,6 +74,7 @@ const sameRoles = (a: Role[], b: Role[]) => a.length === b.length && a.every((r)
 
 function UserStatusBadge({ status }: { status?: UserRecord["status"] }) {
   if (status === "PENDENTE") return <Badge tone="warning">Convite pendente</Badge>;
+  if (status === "AGUARDANDO_LIBERACAO") return <Badge tone="warning">Aguardando liberação</Badge>;
   if (status === "BLOQUEADO") return <Badge tone="danger">Bloqueado</Badge>;
   return <Badge tone="success">Ativo</Badge>;
 }
@@ -431,17 +419,22 @@ export default function Agents() {
     }
   };
 
+  // Autocadastros aguardando chancela ficam numa fila própria, fora da lista de agentes
+  const pending = agents.filter((u) => u.status === "AGUARDANDO_LIBERACAO");
+  const listed = agents.filter((u) => u.status !== "AGUARDANDO_LIBERACAO");
+  const pendingQueue = <PendingSignups users={pending} onChanged={loadData} />;
+
   const q = filter.trim().toLowerCase();
   const qDigits = q.replace(/\D/g, "");
   const visible = q
-    ? agents.filter(
+    ? listed.filter(
         (u) =>
           `${u.nomeSocial ?? ""} ${u.firstName ?? ""} ${u.lastName ?? ""} ${u.email} ${u.cargo?.nome ?? ""} ${u.course?.nome ?? ""}`
             .toLowerCase()
             .includes(q) ||
           (!!qDigits && (u.cpf ?? "").includes(qDigits)),
       )
-    : agents;
+    : listed;
 
   const searchBox = (
     <div className="relative">
@@ -471,10 +464,11 @@ export default function Agents() {
           }
           icon={<Users size={22} />}
         />
+        {pendingQueue}
         <Card>
           <CardHeader
             title="Agentes"
-            description={listLoading ? undefined : `${agents.length} agente(s)`}
+            description={listLoading ? undefined : `${listed.length} agente(s)`}
             actions={searchBox}
           />
           {listLoading ? (
@@ -547,6 +541,7 @@ export default function Agents() {
         description="Servidores, professores e tutores que participam das viagens. Todo usuário é agente; outros perfis são concedidos pela administração."
         icon={<Users size={22} />}
       />
+      {pendingQueue}
 
       <Card className={cn("mb-6 transition-colors", editingId && "border-brand-300 ring-1 ring-brand-200")}>
         <form onSubmit={handleSubmit(onSubmit)}>
@@ -686,7 +681,7 @@ export default function Agents() {
       <Card>
         <CardHeader
           title="Cadastrados"
-          description={listLoading ? undefined : `${agents.length} usuário(s)`}
+          description={listLoading ? undefined : `${listed.length} usuário(s)`}
           actions={searchBox}
         />
         {listLoading ? (

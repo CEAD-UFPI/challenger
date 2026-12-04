@@ -1,6 +1,6 @@
 import { ArrowLeft, Lock, Mail } from "lucide-react";
 import { useEffect, useState, type ComponentProps, type FormEvent, type ReactNode } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import AuthShell from "../components/AuthShell";
 import { Alert, Button, Field, Input } from "../components/ui";
 import { apiError } from "../lib/utils";
@@ -145,9 +145,19 @@ export default function Login() {
           </form>
         )}
 
-        <p className="pt-6 text-xs leading-relaxed text-ink-500">
-          Primeiro acesso? Utilize o link de ativação enviado ao seu e-mail pela equipe do CEAD.
-        </p>
+        {!isForgotMode && (
+          <p className="pt-6 text-sm text-ink-600">
+            Ainda não tem conta?{" "}
+            <Link
+              to="/cadastro"
+              className="rounded font-medium text-brand-700 underline-offset-2 hover:text-brand-800 hover:underline">
+              Cadastre-se
+            </Link>
+            <span className="mt-1 block text-xs text-ink-500">
+              O acesso é liberado pela coordenação do seu curso ou pela gestão do CEAD.
+            </span>
+          </p>
+        )}
       </div>
     </AuthShell>
   );

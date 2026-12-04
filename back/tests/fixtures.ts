@@ -4,7 +4,7 @@ import { prisma } from "../src/lib/prisma";
 
 type Opts = {
   courseId?: number | null;
-  status?: "ATIVO" | "PENDENTE" | "BLOQUEADO";
+  status?: "ATIVO" | "PENDENTE" | "AGUARDANDO_LIBERACAO" | "BLOQUEADO";
   cargo?: "TUTOR" | "PROFESSOR";
   /** Curso que coordena (habilita o perfil COORDENACAO) */
   coordena?: number;

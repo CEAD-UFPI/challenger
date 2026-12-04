@@ -117,7 +117,10 @@ export interface UserRecord {
   nomeSocial?: string | null;
   cpf?: string | null;
   roles?: Role[];
-  status?: "PENDENTE" | "ATIVO" | "BLOQUEADO";
+  status?: "PENDENTE" | "AGUARDANDO_LIBERACAO" | "ATIVO" | "BLOQUEADO";
+  createdAt?: string;
+  liberadoEm?: string | null;
+  liberadoPor?: { id: number; firstName?: string | null; lastName?: string | null; nomeSocial?: string | null } | null;
   courseId?: number | null;
   course?: Course | null;
   cargoId?: number | null;
@@ -132,6 +135,8 @@ export interface UserRecord {
   estado?: string | null;
   /** Presente em GET /users: se o perfil ativo pode editar este registro */
   canManage?: boolean;
+  /** Presente em GET /users: se o perfil ativo pode liberar este autocadastro */
+  canApprove?: boolean;
 }
 
 export interface Profile extends UserRecord {

@@ -5,6 +5,8 @@ Gestão de solicitações de diárias e passagens do CEAD/UFPI.
 Todo usuário é **Agente**; Coordenação, Direção, Financeiro, FADEX e Admin são perfis que ele
 ativa trocando de perfil (só as funções do perfil ativo ficam disponíveis).
 
+- **Cadastro:** qualquer pessoa se cadastra em `/cadastro` (sempre como Agente) e aguarda a chancela:
+  Admin, Financeiro e Direção liberam qualquer cadastro; a Coordenação, só os do seu curso.
 - **Solicitação:** Coordenação lança → Direção dá o aval (ou devolve) → Financeiro dá o aval final
   (ciclo de correções com a Coordenação) → relatórios liberados aos agentes.
 - **Prestação de contas:** Agente envia → Coordenação confere → FADEX confere → o Ok da FADEX

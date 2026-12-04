@@ -6,7 +6,7 @@ import { can, isTripAuthorized, reportActions, solicitationActions } from "../li
 import { cn, formatCurrency, formatDate, roleLabel } from "../lib/utils";
 import api from "../services/api";
 import { useAuthStore } from "../store/authStore";
-import type { Project, Solicitation, TravelReport } from "../types";
+import type { Project, Solicitation, TravelReport, UserRecord } from "../types";
 
 function StatTile({ icon, label, value, hint, to, emphasis }: { icon: ReactNode; label: string; value: ReactNode; hint?: string; to?: string; emphasis?: "danger" }) {
   const body = (
@@ -57,6 +57,7 @@ export default function Dashboard() {
   const [relatorios, setRelatorios] = useState<TravelReport[]>([]);
   const [projetos, setProjetos] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
+  const [cadastrosPendentes, setCadastrosPendentes] = useState(0);
 
   const isAgent = activeRole === "AGENTE";
 
@@ -65,11 +66,16 @@ export default function Dashboard() {
     Promise.allSettled([
       api.get<TravelReport[]>("/relatorios").then((r) => setRelatorios(r.data)),
       ...(isAgent ? [] : [api.get<Solicitation[]>("/solicitacoes").then((r) => setSolicitacoes(r.data))]),
+      ...(can.viewAgents(activeRole)
+        ? [api.get<UserRecord[]>("/users").then((r) => setCadastrosPendentes(r.data.filter((u) => u.canApprove).length))]
+        : []),
       ...(can.viewProjectStatement(activeRole)
         ? [api.get<Project[]>("/projetos").then((r) => setProjetos(r.data.filter((p) => p.saldo !== undefined)))]
         : []),
     ]).finally(() => setLoading(false));
   }, [activeRole, isAgent]);
+
+  useEffect(() => setCadastrosPendentes(0), [activeRole]);
 
   const stats = useMemo(() => {
     const active = solicitacoes.filter((s) => s.status !== "EXCLUIDA");
@@ -126,6 +132,15 @@ export default function Dashboard() {
           {activeRole === "COORDENACAO" ? "Solicitações e relatórios de viagem do seu curso." : "Resumo das solicitações de diárias e passagens."}
         </p>
       </header>
+
+      {cadastrosPendentes > 0 && (
+        <Alert tone="warning" title="Cadastros aguardando liberação">
+          {cadastrosPendentes === 1 ? "1 pessoa se cadastrou e aguarda" : `${cadastrosPendentes} pessoas se cadastraram e aguardam`} a sua chancela.{" "}
+          <Link to="/app/cadastros/agentes" className="font-semibold underline underline-offset-2">
+            Analisar cadastros
+          </Link>
+        </Alert>
+      )}
 
       {loading ? (
         <LoadingBlock />

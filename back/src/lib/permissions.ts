@@ -20,6 +20,10 @@ import { AuthUser, hasAnyRole, Role } from "../middlewares/auth";
  *               O Ok da FADEX no relatório desconta o valor do projeto.
  *  ADMIN        Controle total.
  *
+ * AUTOCADASTRO: qualquer pessoa se cadastra (sempre só como AGENTE) e aguarda a
+ *   chancela: Admin, Financeiro ou Direção liberam qualquer cadastro; a Coordenação,
+ *   apenas os do seu curso.
+ *
  * SOLICITAÇÃO: Coordenação cria → Direção (aval | devolve com justificativa)
  *   → correção vai ao Financeiro → Financeiro (Ok | devolve) ↔ Coordenação até o Ok
  *   → APROVADA: relatórios liberados aos agentes.
@@ -46,6 +50,11 @@ export const can = {
   viewProjectBalance: (u: AuthUser, project: { courseId: number | null }) =>
     is(u, "ADMIN", "FINANCEIRO", "DIRECAO", "FADEX") ||
     (is(u, "COORDENACAO") && (project.courseId === null || project.courseId === u.coordCourseId)),
+  // Chancela do autocadastro: gestão libera qualquer um; Coordenação, só quem é do seu curso
+  approveSignup: (u: AuthUser, target: { id: number; courseId: number | null }) =>
+    target.id !== u.id &&
+    (is(u, "ADMIN", "FINANCEIRO", "DIRECAO") ||
+      (is(u, "COORDENACAO") && !!target.courseId && target.courseId === u.coordCourseId)),
 };
 
 // A Coordenação age sobre as solicitações do seu curso; o Admin, sobre todas

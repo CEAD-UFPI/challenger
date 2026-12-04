@@ -5,13 +5,14 @@ import { prisma } from "../lib/prisma";
 import { userDetailSelect } from "../lib/selects";
 import { authenticate } from "../middlewares/auth";
 import { authRateLimit, emailRateLimit } from "../middlewares/rateLimit";
-import { password } from "../schemas/common";
+import { onlyDigits, optionalId, optionalString, password } from "../schemas/common";
 import { sendResetPasswordEmail } from "../services/emailService";
 import {
   buildSession,
   displayName,
   hashPassword,
   signOneTimeToken,
+  uniqueUsername,
   verifyOneTimeToken,
 } from "../services/authService";
 import { AppError } from "../utils/AppError";
@@ -43,11 +44,79 @@ authRouter.post("/login", authRateLimit, async (req, res) => {
       403,
     );
   }
+  if (user.status === "AGUARDANDO_LIBERACAO") {
+    throw new AppError(
+      "Seu cadastro aguarda liberação pela coordenação do seu curso ou pela gestão do CEAD.",
+      403,
+    );
+  }
   if (user.status === "BLOQUEADO") {
     throw new AppError("Sua conta está bloqueada. Procure a administração do sistema.", 403);
   }
 
   res.json(buildSession(user));
+});
+
+// --- Autocadastro --------------------------------------------------------------
+// Qualquer pessoa se cadastra; entra SEMPRE só como AGENTE e aguarda a chancela
+// (Admin, Financeiro, Direção ou a Coordenação do curso escolhido).
+
+// Listas do formulário público: só id e nome
+authRouter.get("/auth/cadastro/opcoes", async (_req, res) => {
+  const [cursos, cargos] = await Promise.all([
+    prisma.course.findMany({ select: { id: true, nome: true }, orderBy: { nome: "asc" } }),
+    prisma.cargo.findMany({ select: { id: true, nome: true }, orderBy: { nome: "asc" } }),
+  ]);
+  res.json({ cursos, cargos });
+});
+
+// Campos aceitos (qualquer outro, como roles ou status, é descartado pelo zod)
+const signupSchema = z.object({
+  firstName: z.string().trim().min(1, "Informe o nome").max(80),
+  lastName: z.string().trim().min(1, "Informe o sobrenome").max(120),
+  nomeSocial: optionalString,
+  email: z.string().trim().toLowerCase().email("E-mail inválido").max(254),
+  cpf: z
+    .string()
+    .transform(onlyDigits)
+    .refine((v) => v.length === 11, "CPF deve ter 11 dígitos"),
+  courseId: optionalId,
+  cargoId: optionalId,
+  password,
+});
+
+authRouter.post("/auth/cadastro", emailRateLimit, async (req, res) => {
+  const data = signupSchema.parse(req.body);
+
+  const [course, cargo] = await Promise.all([
+    data.courseId ? prisma.course.findUnique({ where: { id: data.courseId } }) : null,
+    data.cargoId ? prisma.cargo.findUnique({ where: { id: data.cargoId } }) : null,
+  ]);
+  if (data.courseId && !course) throw new AppError("Curso inválido.", 400);
+  if (data.cargoId && !cargo) throw new AppError("Cargo inválido.", 400);
+
+  // E-mail ou CPF repetido cai no P2002 (409) do errorHandler
+  await prisma.user.create({
+    data: {
+      firstName: data.firstName,
+      lastName: data.lastName,
+      nomeSocial: data.nomeSocial,
+      email: data.email,
+      cpf: data.cpf,
+      username: await uniqueUsername(data.email.split("@")[0]),
+      passwordHash: await hashPassword(data.password),
+      roles: ["AGENTE"],
+      status: "AGUARDANDO_LIBERACAO",
+      courseId: data.courseId,
+      cargoId: data.cargoId,
+    },
+  });
+
+  res.status(201).json({
+    message: course
+      ? `Cadastro enviado! A coordenação de ${course.nome} ou a gestão do CEAD vai analisar e liberar o seu acesso.`
+      : "Cadastro enviado! A gestão do CEAD vai analisar e liberar o seu acesso.",
+  });
 });
 
 // Dados do usuário logado (também usado para restaurar a sessão no frontend)

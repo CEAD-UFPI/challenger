@@ -7,8 +7,12 @@ import { can, eligibleAgentsWhere, userScope } from "../lib/permissions";
 import { userDetailSelect, userSummarySelect } from "../lib/selects";
 import { AuthUser, requireRoles, Role } from "../middlewares/auth";
 import { onlyDigits, optionalId, optionalString } from "../schemas/common";
-import { hashPassword, signOneTimeToken } from "../services/authService";
-import { sendConfirmationEmail } from "../services/emailService";
+import { hashPassword, signOneTimeToken, uniqueUsername } from "../services/authService";
+import {
+  sendAccessReleasedEmail,
+  sendConfirmationEmail,
+  sendSignupRefusedEmail,
+} from "../services/emailService";
 import { AppError } from "../utils/AppError";
 import { parseId } from "../utils/params";
 
@@ -85,7 +89,13 @@ usersRouter.get("/users", async (req, res) => {
     select: userDetailSelect,
     orderBy: [{ firstName: "asc" }, { lastName: "asc" }],
   });
-  res.json(users.map((u) => ({ ...u, canManage: canManageUser(user, u) })));
+  res.json(
+    users.map((u) => ({
+      ...u,
+      canManage: canManageUser(user, u),
+      canApprove: u.status === "AGUARDANDO_LIBERACAO" && can.approveSignup(user, u),
+    })),
+  );
 });
 
 // Agentes que a Coordenação pode incluir numa solicitação do seu curso:
@@ -189,6 +199,9 @@ usersRouter.patch("/users/:id/status", accessGuard, async (req, res) => {
   if (status === "ATIVO" && target.status === "PENDENTE") {
     throw new AppError("Este usuário ainda não aceitou o convite. Reenvie o convite.", 409);
   }
+  if (target.status === "AGUARDANDO_LIBERACAO") {
+    throw new AppError('Cadastro aguardando liberação: use "Liberar" ou "Recusar".', 409);
+  }
 
   const user = await prisma.user.update({
     where: { id },
@@ -200,11 +213,61 @@ usersRouter.patch("/users/:id/status", accessGuard, async (req, res) => {
 
 usersRouter.post("/users/:id/convite", manageGuard, async (req, res) => {
   const target = await loadManageable(req, parseId(req.params.id));
-  if (target.status !== "PENDENTE") throw new AppError("Este usuário já ativou a conta.", 409);
+  if (target.status !== "PENDENTE") throw new AppError("Este usuário não tem convite pendente.", 409);
   const sent = await sendInvite(target);
   if (!sent) throw new AppError("Não foi possível enviar o e-mail. Verifique o SMTP.", 502);
   res.json({ message: "Convite reenviado." });
 });
+
+// --- Chancela do autocadastro ------------------------------------------------
+// LIBERAR ativa a conta e registra quem liberou; RECUSAR exclui o cadastro pendente
+// (ainda sem viagens), o que permite à pessoa refazê-lo com os dados corretos.
+const signupDecisionSchema = z.discriminatedUnion("decisao", [
+  z.object({ decisao: z.literal("LIBERAR") }),
+  z.object({ decisao: z.literal("RECUSAR"), motivo: z.string().trim().max(500).optional() }),
+]);
+
+usersRouter.patch(
+  "/users/:id/liberacao",
+  requireRoles(["ADMIN", "FINANCEIRO", "DIRECAO", "COORDENACAO"]),
+  async (req, res) => {
+    const user = req.user!;
+    const id = parseId(req.params.id);
+    const body = signupDecisionSchema.parse(req.body);
+
+    const target = await prisma.user.findUnique({ where: { id } });
+    if (!target) throw new AppError("Usuário não encontrado", 404);
+    if (target.status !== "AGUARDANDO_LIBERACAO") {
+      throw new AppError("Este cadastro não está aguardando liberação.", 409);
+    }
+    if (!can.approveSignup(user, target)) {
+      throw new AppError(
+        user.role === "COORDENACAO"
+          ? "A coordenação só libera cadastros do seu curso."
+          : "Você não pode liberar este cadastro.",
+        403,
+      );
+    }
+    const name = target.nomeSocial || target.firstName || "Agente";
+
+    if (body.decisao === "LIBERAR") {
+      // Condicional no status: duas liberações simultâneas não se sobrepõem
+      const { count } = await prisma.user.updateMany({
+        where: { id, status: "AGUARDANDO_LIBERACAO" },
+        data: { status: "ATIVO", liberadoPorId: user.id, liberadoEm: new Date() },
+      });
+      if (!count) throw new AppError("Este cadastro já foi analisado.", 409);
+      await sendAccessReleasedEmail(target.email, name).catch(() => false);
+      const updated = await prisma.user.findUnique({ where: { id }, select: userDetailSelect });
+      return res.json({ message: "Acesso liberado.", user: updated });
+    }
+
+    const { count } = await prisma.user.deleteMany({ where: { id, status: "AGUARDANDO_LIBERACAO" } });
+    if (!count) throw new AppError("Este cadastro já foi analisado.", 409);
+    await sendSignupRefusedEmail(target.email, name, body.motivo).catch(() => false);
+    res.json({ message: "Cadastro recusado e removido." });
+  },
+);
 
 usersRouter.delete("/users/:id", accessGuard, async (req, res) => {
   const id = parseId(req.params.id);
@@ -227,12 +290,3 @@ usersRouter.delete("/users/:id", accessGuard, async (req, res) => {
   ]);
   res.json({ success: true });
 });
-
-const uniqueUsername = async (base: string) => {
-  const clean = base.toLowerCase().replace(/[^a-z0-9._-]/g, "") || "usuario";
-  let candidate = clean;
-  for (let i = 1; await prisma.user.findUnique({ where: { username: candidate } }); i++) {
-    candidate = `${clean}${i}`;
-  }
-  return candidate;
-};

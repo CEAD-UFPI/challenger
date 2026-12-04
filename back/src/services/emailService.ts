@@ -83,3 +83,28 @@ export const sendResetPasswordEmail = async (
   );
   return send(email, "Challenger - Redefinição de Senha", html, link);
 };
+
+export const sendAccessReleasedEmail = async (email: string, firstName: string) => {
+  const link = env.FRONTEND_URL;
+  const html = layout(
+    `Olá, ${escapeHtml(firstName)}!`,
+    `<p>O seu cadastro no sistema <strong>Challenger - Controle de Diárias e Passagens</strong> foi aprovado.</p>
+     <p>Você já pode entrar com o e-mail e a senha que definiu no cadastro.</p>`,
+    link,
+    "Acessar o sistema",
+  );
+  return send(email, "Challenger - Acesso liberado", html, link);
+};
+
+export const sendSignupRefusedEmail = async (email: string, firstName: string, motivo?: string | null) => {
+  const link = `${env.FRONTEND_URL}/cadastro`;
+  const html = layout(
+    `Olá, ${escapeHtml(firstName)}!`,
+    `<p>O seu cadastro no sistema <strong>Challenger</strong> não foi aprovado.</p>
+     ${motivo ? `<p><strong>Motivo:</strong> ${escapeHtml(motivo)}</p>` : ""}
+     <p>Se for o caso, corrija os dados e faça um novo cadastro.</p>`,
+    link,
+    "Fazer novo cadastro",
+  );
+  return send(email, "Challenger - Cadastro não aprovado", html, link);
+};
