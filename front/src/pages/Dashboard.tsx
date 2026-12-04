@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowRight, CheckCircle, Clock, FileCheck, FileText, HelpCircle, Plus, User, Wallet } from "lucide-react";
+import { AlertTriangle, ArrowRight, BookOpen, CheckCircle, Clock, FileCheck, FileText, HelpCircle, Plus, User, Wallet } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { Alert, Card, CardHeader, EmptyState, LoadingBlock, StatusBadge, buttonStyles } from "../components/ui";
@@ -116,6 +116,7 @@ export default function Dashboard() {
           />
           <QuickLink to="/app/perfil" icon={<User size={20} />} title="Meu perfil" description="Mantenha contato e dados bancários atualizados." />
           <QuickLink to="/app/erros-frequentes" icon={<HelpCircle size={20} />} title="Erros frequentes" description="Veja os motivos mais comuns de devolução e como evitá-los." />
+          <QuickLink to="/app/tutoriais" icon={<BookOpen size={20} />} title="Tutoriais" description="Passo a passo do que você faz no sistema." />
         </div>
       </div>
     );

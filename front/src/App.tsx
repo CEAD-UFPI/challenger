@@ -7,6 +7,7 @@ import Layout from "./components/Layout";
 import { ConfirmHost, Toaster } from "./components/ui";
 import Agents from "./pages/Cadastros/Agents";
 import Cadastro from "./pages/Cadastro";
+import Tutoriais from "./pages/Tutoriais";
 import CompleteProfile from "./pages/Cadastros/CompleteProfile";
 import DailyValues from "./pages/Cadastros/DailyValues";
 import Profile from "./pages/Cadastros/Profile";
@@ -57,6 +58,7 @@ export default function App() {
           }>
           <Route index element={<Dashboard />} />
           <Route path="perfil" element={<Profile />} />
+          <Route path="tutoriais" element={<Tutoriais />} />
 
           <Route path="solicitacoes" element={guard([...GESTAO, "FADEX"], <Solicitations />)} />
           <Route path="solicitacoes/nova" element={guard(["COORDENACAO", "ADMIN"], <NewSolicitation />)} />

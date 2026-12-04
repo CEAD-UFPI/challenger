@@ -1,4 +1,5 @@
 import {
+  BookOpen,
   Banknote,
   Briefcase,
   Building2,
@@ -82,7 +83,10 @@ const NAV: NavGroup[] = [
   },
   {
     title: "Minha conta",
-    items: [{ label: "Meu perfil", path: "/app/perfil", icon: User, roles: "ALL" }],
+    items: [
+      { label: "Meu perfil", path: "/app/perfil", icon: User, roles: "ALL" },
+      { label: "Tutoriais", path: "/app/tutoriais", icon: BookOpen, roles: "ALL" },
+    ],
   },
 ];
 
