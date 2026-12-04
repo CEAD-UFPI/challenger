@@ -98,12 +98,12 @@ export default function Cadastro() {
           <Input maxLength={120} {...register("nomeSocial")} />
         </Field>
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="E-mail institucional" required>
+          <Field label="E-mail" required hint="Qualquer e-mail válido que você use. Ele será o seu login.">
             <Input
               type="email"
               autoComplete="email"
               required
-              placeholder="usuario@ufpi.edu.br"
+              placeholder="seu@email.com"
               {...register("email")}
             />
           </Field>

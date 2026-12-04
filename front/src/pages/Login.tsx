@@ -73,8 +73,8 @@ export default function Login() {
       title={isForgotMode ? "Recuperar acesso" : "Entrar"}
       description={
         isForgotMode
-          ? "Informe seu e-mail institucional. Enviaremos um link para definir uma nova senha."
-          : "Use seu e-mail institucional e senha para acessar o sistema."
+          ? "Informe o e-mail cadastrado. Enviaremos um link para definir uma nova senha."
+          : "Use o seu e-mail e a senha para acessar o sistema."
       }>
       <div className="space-y-4">
         {error && <Alert tone="danger">{error}</Alert>}
@@ -91,7 +91,7 @@ export default function Login() {
                 autoFocus
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="usuario@ufpi.edu.br"
+                placeholder="seu@email.com"
               />
             </Field>
 
@@ -131,7 +131,7 @@ export default function Login() {
                 autoFocus
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="usuario@ufpi.edu.br"
+                placeholder="seu@email.com"
               />
             </Field>
 
