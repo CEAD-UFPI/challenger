@@ -2,7 +2,7 @@ import { ArrowRight, BookOpen, Lightbulb } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Card, CardBody, PageHeader } from "../components/ui";
-import { FLUXO_GERAL, TUTORIAIS } from "../lib/tutoriais";
+import { FLUXO_GERAL, tutoriaisVisiveis } from "../lib/tutoriais";
 import { cn, roleLabel } from "../lib/utils";
 import { useAuthStore } from "../store/authStore";
 import type { Role } from "../types";
@@ -25,10 +25,10 @@ function Flow({ title, steps }: { title: string; steps: { quem: string; faz: str
   );
 }
 
-/** Tutoriais dos perfis que o usuário possui; abre no perfil ativo. */
+/** Tutoriais liberados para os perfis do usuário (lib/tutoriais.ts); abre no perfil ativo. */
 export default function Tutoriais() {
   const { user, activeRole } = useAuthStore();
-  const mine = TUTORIAIS.filter((t) => (user?.roles ?? ["AGENTE"]).includes(t.role));
+  const mine = tutoriaisVisiveis(user?.roles ?? ["AGENTE"]);
   const [role, setRole] = useState<Role>(activeRole);
   useEffect(() => setRole(activeRole), [activeRole]);
   const tutorial = mine.find((t) => t.role === role) ?? mine[0];
@@ -38,7 +38,7 @@ export default function Tutoriais() {
       <PageHeader
         eyebrow="Minha conta"
         title="Tutoriais"
-        description="Passo a passo de cada perfil que você possui. Comece pelo fluxo geral e depois veja o que cabe a você."
+        description="Passo a passo dos perfis do sistema. Comece pelo fluxo geral e depois veja o que cabe a cada um."
         icon={<BookOpen size={22} />}
       />
 
@@ -128,7 +128,9 @@ export default function Tutoriais() {
 
           {tutorial.role !== activeRole && (
             <p className="text-sm text-ink-500">
-              Para usar estas funções, troque para o perfil {roleLabel(tutorial.role)} em Perfil ativo, no topo da tela.
+              {user?.roles?.includes(tutorial.role)
+                ? `Para usar estas funções, troque para o perfil ${roleLabel(tutorial.role)} em Perfil ativo, no topo da tela.`
+                : `Tutorial para consulta: mostra o que faz o perfil ${roleLabel(tutorial.role)}.`}
             </p>
           )}
         </section>

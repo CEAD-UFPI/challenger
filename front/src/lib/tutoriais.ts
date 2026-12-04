@@ -17,6 +17,21 @@ export interface Tutorial {
   dicas: string[];
 }
 
+// Tutoriais que cada perfil pode ler (quem tem vários perfis vê a soma)
+const VISIVEIS: Record<Role, Role[]> = {
+  AGENTE: ["AGENTE"],
+  FADEX: ["AGENTE", "FADEX"],
+  COORDENACAO: ["AGENTE", "COORDENACAO"],
+  DIRECAO: ["AGENTE", "COORDENACAO", "DIRECAO"],
+  FINANCEIRO: ["AGENTE", "COORDENACAO", "DIRECAO", "FINANCEIRO"],
+  ADMIN: ["AGENTE", "COORDENACAO", "DIRECAO", "FINANCEIRO", "FADEX", "ADMIN"],
+};
+
+export const tutoriaisVisiveis = (roles: Role[]) => {
+  const allowed = new Set(roles.flatMap((r) => VISIVEIS[r] ?? []));
+  return TUTORIAIS.filter((t) => allowed.has(t.role));
+};
+
 export const FLUXO_GERAL = {
   solicitacao: [
     { quem: "Coordenação", faz: "Lança a solicitação com os agentes e as datas de cada um" },
